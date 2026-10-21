@@ -40,7 +40,12 @@ Focus definitions and resources are isolated to the project root found from Pi's
                 └── state/
 ```
 
-Directory enumeration is the catalog. `.catalog-v1.yaml` marks a completed v0.1 migration; it never stores an active or last selection. Focus and subfocus definition revisions are captured in immutable `pi-focus:binding` custom entries in Pi's session JSONL. Pi owns that JSONL; pi-focus maintains no JSON state.
+Directory enumeration is the catalog. `.catalog-v1.yaml` marks a completed v0.1 migration; it never stores an active or last selection. Focus and subfocus definition revisions are captured in immutable `pi-focus:binding` custom entries in Pi's session JSONL.
+
+Project-owned focus metadata and new pi-focus runtime data use YAML/Markdown.
+Pi-owned session JSONL and native configuration formats are unchanged.
+Legacy artifacts and user-owned `state/` contents are preserved, not
+converted or destructively cleaned up.
 
 Retiring a focus removes its descriptor but preserves its `kb/` and `state/` data. Migration also preserves retired and neighboring KB/state data during the cross-version transition.
 
@@ -60,6 +65,15 @@ Each running agent owns its active and last focus snapshots. Catalog edits do no
 - `/focus new [hint]` — start an agent conversation. It uses
   `ask_user_question` when available, then creates a focus with
   `kb/overview.md`.
+- `/focus rename [new name]` — rename the active focus or subfocus display
+  name without changing IDs, paths, KB, or state. With no name, open an
+  editor prefilled with the current name; cancel or blank input changes
+  nothing. Headless hosts require an explicit name. Stale captured
+  revisions are rejected; only the calling session refreshes its binding.
+- `/focus drop` — leave the active subfocus for its captured parent
+  snapshot, or unbind a top-level focus while retaining it for `/focus on`.
+  No active focus is harmless. Works headlessly and never deletes data.
+  The resulting binding is restored on `/resume`.
 - `/focus on|use|edit|delete|kb|expand|narrow|off|status|help`
 - `/focus-compact` — schedule background compaction and return immediately
 - `/focus-compact-model [provider:model|off]` — show or set the session-local summary model override
