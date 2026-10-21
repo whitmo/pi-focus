@@ -554,6 +554,32 @@ for (const subfocusId of [null, "alpha-child"]) {
   });
 }
 
+test("subfocus rename preserves its captured parent context and tool guard after peer edits", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const h = createHarness(cwd, "rename-child-parent");
+  await start(h);
+  assert.deepEqual(bindChild(h, { focusId: "alpha", subfocusId: "alpha-child" }), { ok: true });
+  const original = restoreFocusBinding(h.sessionManager.getBranch()).binding.active;
+  updateFocusCatalog(cwd, (catalog) => updateFocus(catalog, "alpha", {
+    createdAt: original.focus.createdAt, revision: original.focus.revision,
+  }, { goals: "Peer parent goal", activation: { tools: ["bash"] } }, NOW));
+
+  await h.commands.get("focus").handler("rename New child name", h.ctx);
+
+  const active = restoreFocusBinding(h.sessionManager.getBranch()).binding.active;
+  assert.deepEqual(active.focus, original.focus);
+  assert.equal(active.subfocus.name, "New child name");
+  assert.equal(active.subfocus.revision, original.subfocus.revision + 1);
+  assert.equal(loadFocusCatalog(cwd).foci[0].goals, "Peer parent goal");
+  assert.equal(h.events.get("tool_call")({ toolName: "read" }, h.ctx), undefined);
+  assert.equal(h.events.get("tool_call")({ toolName: "bash" }, h.ctx).block, true);
+  assert.doesNotMatch(contextText(h), /Peer parent goal/);
+  const resumed = createHarness(cwd, "rename-child-parent", { branch: h.sessionManager.getBranch() });
+  await start(resumed, "resume");
+  assert.equal(contextText(resumed), contextText(h));
+});
+
 test("headless rename without a name warns and unbound rename leaves state untouched", async (t) => {
   const { cwd } = createCatalog();
   t.after(() => rmSync(cwd, { recursive: true, force: true }));

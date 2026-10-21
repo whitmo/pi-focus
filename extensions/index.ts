@@ -498,7 +498,9 @@ async function handleRename(ctx: CommandContext, active: FocusPath | null, reque
       : updateFocus(catalog, active.focus.id, expected, { name }));
     nameSaved = true;
     const path = findFocusPath(result.catalog, active.focus.id, active.subfocus?.id ?? null) as FocusPath;
-    if (!bindPath(ctx, path, false)) {
+    // Renaming a subfocus must not refresh its captured parent's context or guard.
+    const renamed = active.subfocus ? { ...path, focus: active.focus } : path;
+    if (!bindPath(ctx, renamed, false)) {
       ctx.ui.notify("focus: name saved to catalog, but session binding persistence failed", "warning");
       return;
     }
