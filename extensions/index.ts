@@ -8,7 +8,7 @@ type AutocompleteItem = { value: string; label: string };
 
 type FocusPath = {
   focus: { id: string; name: string; createdAt: string; revision: number; activation?: FocusActivation };
-  subfocus: { id: string; createdAt: string; revision: number; activation?: FocusActivation } | null;
+  subfocus: { id: string; name: string; createdAt: string; revision: number; activation?: FocusActivation } | null;
 };
 
 type FocusBindingV1 = {
@@ -128,7 +128,7 @@ import {
 
 const CHILD_FOCUS_BIND_CHANNEL = "pi-focus:bind-child";
 const SKILL_PARENT = fileURLToPath(new URL("../skills", import.meta.url));
-const SUBCOMMANDS = ["new", "edit", "delete", "kb", "on", "expand", "narrow", "off", "status", "use", "help"];
+const SUBCOMMANDS = ["new", "edit", "delete", "rename", "drop", "kb", "on", "expand", "narrow", "off", "status", "use", "help"];
 
 export default function focusExtension(pi: ExtensionAPI): void {
   let current: { entryId: string; binding: FocusBindingV1 } | null = null;
@@ -145,7 +145,8 @@ export default function focusExtension(pi: ExtensionAPI): void {
   const appendAndReconcile = (
     ctx: CommandContext,
     binding: FocusBindingV1,
-  ): { ok: true } | { ok: false; error: string } => {
+  ): ReturnType<AppendAndReconcile> => {
+    const previousEntryId = current?.entryId;
     try {
       pi.appendEntry(FOCUS_BINDING_CUSTOM_TYPE, binding);
     } catch (error) {
@@ -157,11 +158,16 @@ export default function focusExtension(pi: ExtensionAPI): void {
     }
     current = restoreFocusBinding(ctx.sessionManager.getBranch());
     updateFocusStatus(ctx, current?.binding.active ?? null);
-    return current ? { ok: true } : { ok: false, error: "focus: binding reconciliation failed" };
+    if (current && current.entryId !== previousEntryId && JSON.stringify(current.binding) === JSON.stringify(binding)) {
+      return { ok: true };
+    }
+    const message = "focus: binding reconciliation failed; requested binding was not persisted";
+    ctx.ui.notify(message, "warning");
+    return { ok: false, error: message };
   };
 
-  const appendLocal = (ctx: CommandContext, active: FocusPath | null, last: FocusPath | null = active): void => {
-    appendAndReconcile(ctx, createLocalFocusBinding({
+  const appendLocal = (ctx: CommandContext, active: FocusPath | null, last: FocusPath | null = active): ReturnType<AppendAndReconcile> => {
+    return appendAndReconcile(ctx, createLocalFocusBinding({
       agentSessionId: ctx.sessionManager.getSessionId(),
       capturedAt: new Date().toISOString(),
       active,
@@ -171,8 +177,8 @@ export default function focusExtension(pi: ExtensionAPI): void {
 
   const bindPath = (ctx: CommandContext, path: FocusPath, steer: boolean): boolean => {
     if (sameFocusPath(current?.binding.active ?? null, path)) return false;
-    appendLocal(ctx, path);
-    const changed = sameFocusPath(current?.binding.active ?? null, path);
+    const result = appendLocal(ctx, path);
+    const changed = result.ok && sameFocusPath(current?.binding.active ?? null, path);
     if (changed && steer) sendFocusMessage(pi, ctx, `Return to this focus and keep the next answer centered on it:\n\n${path.focus.name}`);
     return changed;
   };
@@ -387,7 +393,7 @@ export default function focusExtension(pi: ExtensionAPI): void {
   });
 
   pi.registerCommand("focus", {
-    description: "Set and steer current work focus — use new | edit | delete | kb | on | expand | narrow | off | status",
+    description: "Set and steer current work focus — use new | edit | delete | rename | drop | kb | on | expand | narrow | off | status",
     getArgumentCompletions(prefix: string): AutocompleteItem[] | null {
       const query = prefix.trimStart();
       if (query.startsWith("use ")) {
@@ -411,7 +417,7 @@ export default function focusExtension(pi: ExtensionAPI): void {
       if (!["status", "help"].includes(sub) && ctx.isIdle && !ctx.isIdle()) {
         await ctx.waitForIdle?.();
       }
-      const requiresUI = !["off", "status", "use", "on", "help", "new"].includes(sub);
+      const requiresUI = !["off", "drop", "rename", "status", "use", "on", "help", "new"].includes(sub);
       if (!ctx.hasUI && requiresUI) {
         ctx.ui.notify("focus: interactive focus management is unavailable in this host", "warning");
         return;
@@ -431,6 +437,16 @@ export default function focusExtension(pi: ExtensionAPI): void {
         await handleExpand(ctx, bindPath);
       } else if (sub === "narrow") {
         await handleNarrow(ctx, bindPath);
+      } else if (sub === "rename") {
+        await handleRename(ctx, current?.binding.active ?? null, args.trim().slice(sub.length).trim(), bindPath);
+      } else if (sub === "drop") {
+        const active = current?.binding.active;
+        if (!active) return;
+        // Leaving a subfocus restores its captured parent, not a newer catalog revision.
+        const parent = active.subfocus ? { ...active, subfocus: null } : null;
+        if (appendLocal(ctx, parent, parent ?? active).ok) {
+          ctx.ui.notify(parent ? `focus: dropped subfocus; ${parent.focus.name} (${parent.focus.id})` : "focus: dropped focus; /focus on to return", "info");
+        }
       } else if (sub === "off") {
         appendLocal(ctx, null, current?.binding.last ?? current?.binding.active ?? null);
         ctx.ui.notify("focus: off", "info");
@@ -455,7 +471,44 @@ export default function focusExtension(pi: ExtensionAPI): void {
 
 type BindCatalogFocus = (ctx: CommandContext, focusId: string, subfocusId?: string | null, steer?: boolean) => boolean;
 type BindPath = (ctx: CommandContext, path: FocusPath, steer: boolean) => boolean;
-type AppendAndReconcile = (ctx: CommandContext, binding: FocusBindingV1) => void;
+type AppendAndReconcile = (ctx: CommandContext, binding: FocusBindingV1) => { ok: true } | { ok: false; error: string };
+
+async function handleRename(ctx: CommandContext, active: FocusPath | null, requestedName: string, bindPath: BindPath): Promise<void> {
+  if (!active) {
+    ctx.ui.notify("focus: no active focus to rename", "warning");
+    return;
+  }
+  const target = active.subfocus ?? active.focus;
+  let name = requestedName.trim();
+  if (!name) {
+    if (!ctx.hasUI) {
+      ctx.ui.notify("focus: provide a name with /focus rename <new name> in this host", "warning");
+      return;
+    }
+    // Pi ui.input's second argument is only a placeholder; editor supports a prefilled value.
+    name = (await ctx.ui.editor("Rename current focus", target.name))?.trim() ?? "";
+  }
+  if (!name || name === target.name) return;
+
+  let nameSaved = false;
+  try {
+    const expected = { createdAt: target.createdAt, revision: target.revision };
+    const result = updateFocusCatalog(ctx.cwd, (catalog) => active.subfocus
+      ? updateSubfocus(catalog, active.focus.id, active.subfocus.id, expected, { name })
+      : updateFocus(catalog, active.focus.id, expected, { name }));
+    nameSaved = true;
+    const path = findFocusPath(result.catalog, active.focus.id, active.subfocus?.id ?? null) as FocusPath;
+    if (!bindPath(ctx, path, false)) {
+      ctx.ui.notify("focus: name saved to catalog, but session binding persistence failed", "warning");
+      return;
+    }
+    ctx.ui.notify(`focus: renamed ${active.subfocus ? "subfocus" : "focus"} to ${name}`, "info");
+  } catch (error) {
+    ctx.ui.notify(nameSaved
+      ? `focus: name saved to catalog, but session binding failed: ${(error as Error).message}`
+      : `focus: rename failed: ${(error as Error).message}`, "warning");
+  }
+}
 
 async function handleChooser(ctx: CommandContext, pi: ExtensionAPI, bindCatalogFocus: BindCatalogFocus, query = "", capabilities?: ReturnType<typeof activationCapabilities>): Promise<void> {
   const catalog = loadFocusCatalog(ctx.cwd);
@@ -749,6 +802,8 @@ function focusHelp(): string {
     "  /focus new [hint] start a conversation to create a focus and starter wiki",
     "  /focus on         return the agent to captured last focus",
     "  /focus edit       edit active context or tool declarations",
+    "  /focus rename [new name] rename active focus/subfocus only; prompts with current name if omitted",
+    "  /focus drop       return to captured parent or unbind; keep all data and last focus for /focus on",
     "  /focus delete     delete a focus after confirmation",
     "  /focus kb         manage active focus Markdown knowledge",
     "  /focus expand     append notes/refs/docs to active focus",
