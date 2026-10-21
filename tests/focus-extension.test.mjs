@@ -8,7 +8,7 @@ import test from "node:test";
 import { createFocus, createSubfocus, retireFocus, updateFocus } from "../extensions/focus-core.mjs";
 import { findFocusPath } from "../extensions/focus-core.mjs";
 import { FOCUS_BINDING_CUSTOM_TYPE, createLocalFocusBinding, restoreFocusBinding } from "../extensions/focus-session.mjs";
-import { loadFocusCatalog, updateFocusCatalog } from "../extensions/focus-store.mjs";
+import { loadFocusCatalog, readKnowledgeEntry, updateFocusCatalog } from "../extensions/focus-store.mjs";
 
 const require = createRequire(import.meta.url);
 const { createJiti } = require("jiti");
@@ -40,6 +40,7 @@ function createHarness(cwd, sessionId, options = {}) {
   const events = new Map();
   const bus = new Map();
   const commands = new Map();
+  const tools = new Map();
   const notices = [];
   const userMessages = [];
   const status = new Map();
@@ -61,6 +62,7 @@ function createHarness(cwd, sessionId, options = {}) {
     on(name, handler) { events.set(name, handler); },
     events: { on(name, handler) { bus.set(name, handler); return () => bus.delete(name); } },
     registerCommand(name, command) { commands.set(name, command); },
+    registerTool(tool) { tools.set(tool.name, tool); },
     sendUserMessage(message, options) { userMessages.push({ message, options }); },
     appendEntry(customType, data) {
       sessionManager.branch.push({
@@ -112,6 +114,7 @@ function createHarness(cwd, sessionId, options = {}) {
     commands,
     ctx,
     events,
+    tools,
     notices,
     pi,
     status,
@@ -476,13 +479,33 @@ test("argument-bearing focus skill input preserves idle input and rejects in-fli
   assert.equal(h.userMessages.length, 0);
 });
 
-test("argument-bearing focus skill input can create through the existing chooser", async (t) => {
+test("new focus command starts an agent conversation without writing a partial focus", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const h = createHarness(cwd, "session-new-focus", {
+    hasUI: true,
+    input() { throw new Error("creation must not use fixed input dialogs"); },
+    editor() { throw new Error("creation must not use fixed editors"); },
+  });
+  await start(h);
+  await h.commands.get("focus").handler("new Release planning", h.ctx);
+
+  assert.equal(loadFocusCatalog(cwd).foci.length, 2);
+  assert.equal(contextText(h), "");
+  assert.equal(h.userMessages.length, 1);
+  assert.match(h.userMessages[0].message, /^\/skill:creating-focus\b/);
+  assert.match(h.userMessages[0].message, /Release planning/);
+  assert.equal(h.userMessages[0].options?.expandPromptTemplates, true);
+});
+
+test("chooser and argument-bearing focus input hand new focus requests to the agent", async (t) => {
   const { cwd } = createCatalog();
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const h = createHarness(cwd, "session-focus-create", {
     hasUI: true,
     select(_title, choices) { return choices.find((choice) => choice.startsWith("Create new focus")); },
-    editor(title) { return title === "Goals" ? "Ship the new initiative" : ""; },
+    input() { throw new Error("creation must not use fixed input dialogs"); },
+    editor() { throw new Error("creation must not use fixed editors"); },
   });
   await start(h);
 
@@ -491,10 +514,62 @@ test("argument-bearing focus skill input can create through the existing chooser
     source: "interactive",
   }, h.ctx);
   assert.deepEqual(result, { action: "handled" });
-  assert.equal(loadFocusCatalog(cwd).foci.some((focus) => focus.name === "New Initiative"), true);
-  assert.match(contextText(h), /Ship the new initiative/);
-  assert.equal(h.userMessages.length, 0);
-  assert.deepEqual(h.notices.at(-1), { message: "focus: New Initiative", level: "info" });
+  assert.equal(loadFocusCatalog(cwd).foci.length, 2);
+  assert.equal(h.userMessages.length, 1);
+  assert.match(h.userMessages[0].message, /^\/skill:creating-focus.*New Initiative/);
+  assert.equal(h.userMessages[0].options?.expandPromptTemplates, true);
+});
+
+test("new focus without agent dispatch warns and leaves the catalog untouched", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const h = createHarness(cwd, "session-no-dispatch", { omitSendUserMessage: true });
+  await start(h);
+  await h.commands.get("focus").handler("new", h.ctx);
+  assert.equal(loadFocusCatalog(cwd).foci.length, 2);
+  assert.match(h.notices.at(-1).message, /agent-led creation unavailable/i);
+});
+
+test("focus_create persists a wiki and binds only the requesting session", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const author = createHarness(cwd, "wiki-author");
+  const peer = createHarness(cwd, "wiki-peer");
+  await start(author);
+  await start(peer);
+  await use(author, "alpha");
+  await use(peer, "beta");
+  const wiki = "# Release planning\n\nPrepare the next release with a reproducible checklist.\n\n## Next actions\n\n- Review open pull requests.\n";
+
+  assert.equal(author.events.get("tool_call")({ toolName: "focus_create" }, author.ctx), undefined);
+  assert.equal(author.events.get("tool_call")({ toolName: "ask_user_question" }, author.ctx), undefined);
+  assert.match(author.events.get("tool_call")({ toolName: "bash" }, author.ctx).reason, /not declared/);
+  const result = await author.tools.get("focus_create").execute("create", {
+    name: "Release planning", goals: "Ship the release", scope: "Release workflow",
+    constraints: "No production deploys", refs: ["issue-21"], wiki,
+  }, undefined, undefined, author.ctx);
+
+  assert.equal(result.isError, undefined);
+  assert.match(result.content[0].text, /release-planning/);
+  assert.equal(readKnowledgeEntry(cwd, "release-planning", "overview"), wiki);
+  const created = loadFocusCatalog(cwd).foci.find((focus) => focus.id === "release-planning");
+  assert.equal(created.goals, "Ship the release");
+  assert.deepEqual(created.refs, ["issue-21"]);
+  assert.match(contextText(author), /Focus: Release planning/);
+  assert.match(contextText(peer), /Focus: Beta/);
+});
+
+test("focus_create rejects blank names and wiki content before catalog mutation", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const h = createHarness(cwd, "blank-wiki");
+  await start(h);
+  const tool = h.tools.get("focus_create");
+  for (const input of [{ name: "", wiki: "# Hello" }, { name: "Empty wiki", wiki: "  " }]) {
+    await assert.rejects(tool.execute("create", input, undefined, undefined, h.ctx), /name|wiki/i);
+  }
+  assert.equal(loadFocusCatalog(cwd).foci.length, 2);
+  assert.equal(contextText(h), "");
 });
 
 test("focus input transforms without the legacy sendUserMessage capability", async (t) => {

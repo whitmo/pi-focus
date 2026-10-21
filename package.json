@@ -37,7 +37,7 @@
   },
   "pi": {
     "extensions": ["./extensions/index.ts", "./extensions/compact.ts"],
-    "skills": ["./skills/focus"]
+    "skills": ["./skills/focus", "./skills/creating-focus"]
   },
   "dependencies": {
     "yaml": "^2.9.1"

@@ -55,9 +55,12 @@ Each running agent owns its active and last focus snapshots. Catalog edits do no
 
 ## Commands
 
-- `/focus` — view, switch, or create a focus
-- `/focus <query>` — choose an exact/related focus or create one
-- `/focus new|on|use|edit|delete|kb|expand|narrow|off|status|help`
+- `/focus` — view, switch, or start creating a focus
+- `/focus <query>` — choose an exact/related focus or start a new one
+- `/focus new [hint]` — start an agent conversation. It uses
+  `ask_user_question` when available, then creates a focus with
+  `kb/overview.md`.
+- `/focus on|use|edit|delete|kb|expand|narrow|off|status|help`
 - `/focus-compact` — schedule background compaction and return immediately
 - `/focus-compact-model [provider:model|off]` — show or set the session-local summary model override
 - `/focus-compact-history` — show background compactions from the active session branch
@@ -82,7 +85,7 @@ Only one extension may own generic compaction hooks during rollout. Disable comp
 
 ## Guard-only tool policy
 
-A bound focus or subfocus may declare allowed tool names. `pi-focus` guards each tool call: undeclared, unregistered, and inactive declared tools are blocked. A missing declaration adds no restriction; an explicit empty declaration permits none. When both focus and subfocus declare tools, the effective declaration is their intersection.
+A bound focus or subfocus may declare allowed tool names. `pi-focus` guards each tool call: undeclared, unregistered, and inactive declared tools are blocked. A missing declaration adds no restriction; an explicit empty declaration blocks ordinary tools. `focus_create` and `ask_user_question` remain available for focus creation when active in the host. When both focus and subfocus declare tools, the effective declaration is their intersection.
 
 `pi-focus` never calls `setActiveTools`. It neither enables nor disables host tools, and it does not restore tool sets. The declaration is only a guard over tools already active in the host.
 
