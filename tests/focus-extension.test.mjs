@@ -843,6 +843,37 @@ test("focus_create persists a wiki and binds only the requesting session", async
   assert.match(contextText(peer), /Focus: Beta/);
 });
 
+test("focus_create accepts a walkthrough with eleven reference paths", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const h = createHarness(cwd, "walkthrough-author");
+  await start(h);
+  const refs = Array.from({ length: 11 }, (_, i) => `docs/reference-${i}.md`);
+  const constraints = "No irreversible action without a human decision. ".repeat(14);
+  const result = await h.tools.get("focus_create").execute("create", {
+    name: "Stage-1 bridge walkthrough", refs, constraints, wiki: "# Walkthrough\n",
+  }, undefined, undefined, h.ctx);
+
+  assert.equal(result.isError, undefined);
+  assert.deepEqual(loadFocusCatalog(cwd).foci.find((focus) => focus.id === "stage-1-bridge-walkthrough")?.refs, refs);
+  assert.equal(readKnowledgeEntry(cwd, "stage-1-bridge-walkthrough", "overview"), "# Walkthrough\n");
+  assert.match(contextText(h), /Focus: Stage-1 bridge walkthrough/);
+});
+
+test("focus_create validates binding before writing a focus or wiki", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const h = createHarness(cwd, "invalid-binding");
+  await start(h);
+  await use(h, "alpha");
+  await assert.rejects(h.tools.get("focus_create").execute("create", {
+    name: "Invalid reference", refs: ["x".repeat(2_001)], wiki: "# Should not exist\n",
+  }, undefined, undefined, h.ctx), /invalid focus path/);
+
+  assert.equal(loadFocusCatalog(cwd).foci.length, 2);
+  assert.match(contextText(h), /Focus: Alpha/);
+});
+
 test("focus_create rejects blank names and wiki content before catalog mutation", async (t) => {
   const { cwd } = createCatalog();
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
