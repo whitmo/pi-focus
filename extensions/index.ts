@@ -375,7 +375,11 @@ export default function focusExtension(pi: ExtensionAPI): void {
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       if (typeof params.name !== "string" || !params.name.trim()) throw new Error("focus: name is required");
       if (typeof params.wiki !== "string" || !params.wiki.trim()) throw new Error("focus: wiki content is required");
-      const result = updateFocusCatalog(ctx.cwd, (catalog) => createFocus(catalog, params));
+      const result = updateFocusCatalog(ctx.cwd, (catalog) => {
+        const next = createFocus(catalog, params);
+        findFocusPath(next.catalog, next.focus.id);
+        return next;
+      });
       writeKnowledgeEntry(ctx.cwd, result.focus.id, "overview", params.wiki);
       const wikiPath = join(focusDirectory(ctx.cwd, result.focus.id), "kb", "overview.md");
       if (!bindPath(ctx, findFocusPath(result.catalog, result.focus.id), false)) {

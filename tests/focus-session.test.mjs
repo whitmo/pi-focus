@@ -110,7 +110,7 @@ test("validates bounded immutable focus paths", () => {
     /invalid focus path/i,
   );
   assert.throws(
-    () => normalizeFocusPathSnapshot({ focus: { ...focus, goals: "x".repeat(501) }, subfocus: null }),
+    () => normalizeFocusPathSnapshot({ focus: { ...focus, goals: "x".repeat(2_001) }, subfocus: null }),
     /invalid focus path/i,
   );
   assert.throws(
