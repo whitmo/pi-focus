@@ -3,8 +3,10 @@ import { stringify } from "yaml";
 export const FOCUS_BINDING_CUSTOM_TYPE = "pi-focus:binding";
 
 const MAX_ID_LENGTH = 200;
-const MAX_FIELD_LENGTH = 500;
-const MAX_LIST_ITEMS = 8;
+const MAX_FIELD_LENGTH = 2_000;
+const MAX_ACTIVATION_FIELD_LENGTH = 500;
+const MAX_PATH_LIST_ITEMS = 128;
+const MAX_ACTIVATION_LIST_ITEMS = 8;
 const MAX_TOOL_ITEMS = 128;
 const MAX_TOOL_NAME_LENGTH = 200;
 const MAX_PATH_YAML_BYTES = 24_000;
@@ -127,14 +129,14 @@ function normalizeActivation(value) {
   if (!isRecord(value)) invalidPath();
   const activation = {};
   if (value.tools !== undefined) activation.tools = list(value.tools, MAX_TOOL_ITEMS, MAX_TOOL_NAME_LENGTH);
-  if (value.loadoutPreset !== undefined) activation.loadoutPreset = field(value.loadoutPreset);
+  if (value.loadoutPreset !== undefined) activation.loadoutPreset = boundedString(value.loadoutPreset, MAX_ACTIVATION_FIELD_LENGTH);
   for (const key of ["monitors", "scripts", "agents"]) {
-    if (value[key] !== undefined) activation[key] = list(value[key]);
+    if (value[key] !== undefined) activation[key] = list(value[key], MAX_ACTIVATION_LIST_ITEMS, MAX_ACTIVATION_FIELD_LENGTH);
   }
   return deepFreeze(activation);
 }
 
-function list(value, maxItems = MAX_LIST_ITEMS, maxLength = MAX_FIELD_LENGTH) {
+function list(value, maxItems = MAX_PATH_LIST_ITEMS, maxLength = MAX_FIELD_LENGTH) {
   if (!Array.isArray(value) || value.length > maxItems) invalidPath();
   return Object.freeze(value.map((item) => boundedString(item, maxLength)));
 }
