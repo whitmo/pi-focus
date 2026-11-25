@@ -6,18 +6,25 @@ disable-model-invocation: true
 
 # Create a focus
 
-The text after this skill is a hint from the user, not a name field. Build a
-useful focus and an initial wiki page with the user, not a form to fill out.
+The text after this skill is a hint from the user, not a name field. Create
+one focus and one initial wiki page after a short, fixed questionnaire.
 
-1. Read the conversation and relevant local project context. Check existing
-   foci before creating a duplicate. Infer the objective, boundaries, useful
-   references, and known decisions. Keep uncertain facts visibly uncertain.
-2. If a missing decision changes what you would create, use
-   `ask_user_question` when available. Ask one meaningful question at a time,
-   with 2–4 short choices, descriptions, and a recommended first choice when
-   appropriate; the user can type a custom answer. If that tool is not
-   available, ask in ordinary chat. Skip questions already answered or safely
-   inferred. If the user says “just start,” proceed with stated assumptions.
+1. Read the hint, conversation, existing foci, and relevant local project
+   context. Infer what is already known; do not duplicate an existing focus.
+2. Prepare these four questions **before asking any**. Omit only questions
+   whose answers the user has already given:
+   - Outcome: What should this focus achieve?
+   - Boundary: What work belongs in it, and what is excluded?
+   - Completion: What observable result means this focus is done?
+   - Constraints: What decisions, dependencies, or restrictions must be
+     respected? Include relevant paths or links if the user has them.
+   Ask the remaining questions together in **one** `ask_user_question` call
+   (up to four tabs). Give each tab 2–4 short, context-specific choices with
+   descriptions; include a "Not decided yet" choice where appropriate. The
+   tool supplies a custom-answer row. If the tool is unavailable, ask these
+   same questions in one concise chat message. If the user says "just start",
+   use stated assumptions instead. On cancellation, stop without creating.
+   Do not open a separate discovery or design conversation after the answers.
 3. Write a concise focus name, goals, scope, constraints, and relevant links.
    Draft a Markdown wiki page that tells the story: why this focus exists,
    what is known, decisions and sources, what remains open, and useful next

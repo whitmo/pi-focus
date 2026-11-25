@@ -62,8 +62,8 @@ Each running agent owns its active and last focus snapshots. Catalog edits do no
 
 - `/focus` — view, switch, or start creating a focus
 - `/focus <query>` — choose an exact/related focus or start a new one
-- `/focus new [hint]` — start an agent conversation. It uses
-  `ask_user_question` when available, then creates a focus with
+- `/focus new [hint]` — ask a fixed, four-topic questionnaire in one
+  `ask_user_question` call (when available), then create the focus and
   `kb/overview.md`.
 - `/focus rename [new name]` — rename the active focus or subfocus display
   name without changing IDs, paths, KB, or state. With no name, open an
