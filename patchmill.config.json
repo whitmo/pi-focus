@@ -1,0 +1,62 @@
+{
+  "host": {
+    "provider": "github-gh",
+    "login": "whitmo",
+    "trustedAuthors": []
+  },
+  "labels": {
+    "ready": "agent-ready",
+    "inProgress": "in-progress",
+    "needsInfo": "needs-info",
+    "done": "agent-done",
+    "unsuitable": "agent-unsuitable"
+  },
+  "paths": {
+    "specsDir": "docs/superpowers/specs",
+    "plansDir": "docs/superpowers/plans",
+    "worktreeDir": ".agents/worktrees",
+    "runsDir": ".patchmill/runs"
+  },
+  "git": {
+    "baseBranch": null
+  },
+  "skills": {
+    "triage": ".patchmill/skills/patchmill-issue-triage",
+    "planning": ".patchmill/skills/patchmill-planning",
+    "implementation": ".patchmill/skills/patchmill-implementation",
+    "retro": ".patchmill/skills/patchmill-retro",
+    "selection": null
+  },
+  "pi": {
+    "agentDir": ".patchmill/pi-agent",
+    "timeoutMinutes": null,
+    "commandTimeoutMinutes": 20,
+    "maxCommandTimeoutMinutes": 25,
+    "stallStopMinutes": 10,
+    "maxStalls": 3
+  },
+  "workflow": {
+    "stateTracking": "labels",
+    "specApproval": {
+      "required": false
+    },
+    "planApproval": {
+      "required": false
+    }
+  },
+  "retro": {
+    "unattended": "off"
+  },
+  "run": {
+    "triageIntervalMinutes": 5,
+    "conflictRetryMinutes": 30,
+    "idleBackoff": {
+      "initialSeconds": 60,
+      "maxSeconds": 900
+    },
+    "errorBackoff": {
+      "initialSeconds": 30,
+      "maxSeconds": 1800
+    }
+  }
+}
