@@ -235,7 +235,7 @@ session_start
 - Reviewer: `reviewer`, model `anthropic/claude-opus-4-5`, thinking
   `high`. Base: `origin/main` `427dd38`; branch head `dc9237a`.
 - Reviewed body SHA-256: spec `e815bf6fc7514650bb2f6882c6f417e2a27243ef1f7edb6438fd1b5a0127e465`; plan `25ff80f26ff02a9ead9851828aa8f9b2f7e4700d08d60b79d0f8f0a6f5ca9982`.
-- Spec hash compared with the plan: `e815bf6fc7514650bb2f6882c6f417e2a27243ef1f7edb6438fd1b5a0127e465`.
+- Spec hash compared with the plan: `f698155783048a4b78245e3512ac26355493da17dc429d77a77482028f6d5d2c`.
 - Survey: confirmed `startup`/`new` reach `handleChooser` in
   `session_start`; RPC has `hasUI` true with `custom()` undefined;
   pi-tui exports `Input`, `getKeybindings`, `truncateToWidth`,
@@ -253,5 +253,6 @@ session_start
 - Limits: did not read the full pi-tui `Input` source, the
   `ask_user_question` schema, or the eight earlier commits in detail.
 - Confirmation: not needed (no blockers).
-- Final body SHA-256: spec `e815bf6fc7514650bb2f6882c6f417e2a27243ef1f7edb6438fd1b5a0127e465`; plan `25ff80f26ff02a9ead9851828aa8f9b2f7e4700d08d60b79d0f8f0a6f5ca9982`.
+- Final body SHA-256: spec `f698155783048a4b78245e3512ac26355493da17dc429d77a77482028f6d5d2c`; plan `483861db81dc6cabfbf84f664349944ac4030e7f2cc3458cf384618dce3746f6`. These differ from the
+  reviewed hashes only by the blank line added before this record.
 - Outcome: `ready`.
