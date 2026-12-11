@@ -6,13 +6,20 @@ disable-model-invocation: true
 
 # Create a focus
 
-The text after this skill is a hint from the user, not a name field. Create
-one focus and one initial wiki page after a short, fixed questionnaire.
+Create one focus and one initial wiki page after a short, fixed
+questionnaire. The text after this skill has one of two forms:
 
-1. Read the hint, conversation, existing foci, and relevant local project
+- `Name:` and `Description:` lines from the `/focus new` form. Both are the
+  user's own words. Use the name as given; do not rename it. Treat the
+  description as the user's answer to whatever it already covers.
+- Free text (RPC or headless hosts). It is a hint from the user, not a name
+  field.
+
+1. Read the input, conversation, existing foci, and relevant local project
    context. Infer what is already known; do not duplicate an existing focus.
+   Keep the user's words apart from what you infer from context.
 2. Prepare these four questions **before asking any**. Omit only questions
-   whose answers the user has already given:
+   whose answers the user has already given, including in the description:
    - Outcome: What should this focus achieve?
    - Boundary: What work belongs in it, and what is excluded?
    - Completion: What observable result means this focus is done?
