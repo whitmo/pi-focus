@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { getKeybindings } from "@earendil-works/pi-tui";
+
 import { createFocus, createSubfocus, retireFocus, updateFocus, updateSubfocus } from "../extensions/focus-core.mjs";
 import { findFocusPath } from "../extensions/focus-core.mjs";
 import { FOCUS_BINDING_CUSTOM_TYPE, createLocalFocusBinding, restoreFocusBinding } from "../extensions/focus-session.mjs";
@@ -46,6 +48,7 @@ function createHarness(cwd, sessionId, options = {}) {
   const status = new Map();
   const uiChanges = [];
   let selectCalls = 0;
+  let customCalls = 0;
   let setActiveToolsCalls = 0;
   let waitForIdleCalls = 0;
   let idle = options.isIdle ?? true;
@@ -86,6 +89,7 @@ function createHarness(cwd, sessionId, options = {}) {
   const ctx = {
     cwd,
     hasUI: options.hasUI ?? false,
+    mode: "mode" in options ? options.mode : (options.hasUI ? "tui" : undefined),
     sessionManager,
     isIdle() { return idle; },
     async waitForIdle() {
@@ -100,6 +104,7 @@ function createHarness(cwd, sessionId, options = {}) {
       },
       async input(title, placeholder) { return options.input?.(title, placeholder); },
       async editor(title, initial) { return options.editor?.(title, initial); },
+      async custom(factory) { customCalls += 1; return options.custom?.(factory); },
       notify(message, level) { notices.push({ message, level }); },
       setStatus(key, value) { uiChanges.push({ key, value }); status.set(key, value); },
       setTitle(value) { uiChanges.push({ key: "title", value }); },
@@ -122,6 +127,7 @@ function createHarness(cwd, sessionId, options = {}) {
     sessionManager,
     userMessages,
     get selectCalls() { return selectCalls; },
+    get customCalls() { return customCalls; },
     get setActiveToolsCalls() { return setActiveToolsCalls; },
     get waitForIdleCalls() { return waitForIdleCalls; },
     set activeTools(value) { activeTools = [...value]; },
@@ -808,31 +814,78 @@ test("argument-bearing focus skill input preserves idle input and rejects in-fli
   assert.equal(h.userMessages.length, 0);
 });
 
-test("new focus command starts an agent conversation without writing a partial focus", async (t) => {
+/**
+ * Answer the new-focus form like a user: record the prefilled screen, then
+ * replace each field and submit, or press Escape when `values` is missing.
+ */
+function answerForm(values, screens = []) {
+  return (factory) => new Promise((resolve) => {
+    const form = factory({ requestRender() {} }, { fg(_color, text) { return text; } }, getKeybindings(), resolve);
+    screens.push(form.render(80).join("\n").replace(/\x1b_[^\x07]*\x07/g, ""));
+    if (!values) {
+      form.handleInput("\x1b");
+      return;
+    }
+    const fill = (text) => {
+      form.handleInput("\x15"); // ctrl+u clears to line start
+      for (const ch of text) form.handleInput(ch);
+    };
+    // The form starts on Name when Name is empty.
+    fill(values.name);
+    form.handleInput("\t");
+    fill(values.description);
+    form.handleInput("\r");
+  });
+}
+
+test("new focus in the TUI opens the form first and sends one labeled skill message", async (t) => {
   const { cwd } = createCatalog();
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const screens = [];
   const h = createHarness(cwd, "session-new-focus", {
     hasUI: true,
+    custom: answerForm({ name: "Release", description: "Ship 2.0" }, screens),
     input() { throw new Error("creation must not use fixed input dialogs"); },
     editor() { throw new Error("creation must not use fixed editors"); },
   });
   await start(h);
-  await h.commands.get("focus").handler("new Release planning", h.ctx);
+  await h.commands.get("focus").handler("new Ship 2.0", h.ctx);
 
+  assert.equal(h.customCalls, 1);
+  assert.match(screens[0], /Description\s+Ship 2\.0/, "hint prefills Description");
+  assert.match(screens[0], /^›Name\s*$/m, "Name starts empty and active");
   assert.equal(loadFocusCatalog(cwd).foci.length, 2);
   assert.equal(contextText(h), "");
   assert.equal(h.userMessages.length, 1);
-  assert.match(h.userMessages[0].message, /^\/skill:creating-focus\b/);
-  assert.match(h.userMessages[0].message, /Release planning/);
+  assert.equal(h.userMessages[0].message, "/skill:creating-focus\nName: Release\nDescription: Ship 2.0");
   assert.equal(h.userMessages[0].options?.expandPromptTemplates, true);
 });
 
-test("chooser and argument-bearing focus input hand new focus requests to the agent", async (t) => {
+test("cancelling the new focus form sends nothing and changes nothing", async (t) => {
   const { cwd } = createCatalog();
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const h = createHarness(cwd, "session-new-cancel", { hasUI: true, custom: answerForm(undefined) });
+  await start(h);
+  await use(h, "alpha");
+  const before = h.sessionManager.getBranch().length;
+  const messagesBefore = h.userMessages.length;
+  await h.commands.get("focus").handler("new", h.ctx);
+
+  assert.equal(h.customCalls, 1);
+  assert.equal(h.userMessages.length, messagesBefore, "cancel sends no message");
+  assert.equal(loadFocusCatalog(cwd).foci.length, 2);
+  assert.equal(h.sessionManager.getBranch().length, before);
+  assert.match(contextText(h), /Focus: Alpha/);
+});
+
+test("chooser and argument-bearing focus input open the form with the query as description", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const screens = [];
   const h = createHarness(cwd, "session-focus-create", {
     hasUI: true,
     select(_title, choices) { return choices.find((choice) => choice.startsWith("Create new focus")); },
+    custom: answerForm({ name: "Initiative", description: "New Initiative" }, screens),
     input() { throw new Error("creation must not use fixed input dialogs"); },
     editor() { throw new Error("creation must not use fixed editors"); },
   });
@@ -843,10 +896,48 @@ test("chooser and argument-bearing focus input hand new focus requests to the ag
     source: "interactive",
   }, h.ctx);
   assert.deepEqual(result, { action: "handled" });
+  assert.match(screens[0], /Description\s+New Initiative/);
   assert.equal(loadFocusCatalog(cwd).foci.length, 2);
   assert.equal(h.userMessages.length, 1);
-  assert.match(h.userMessages[0].message, /^\/skill:creating-focus.*New Initiative/);
+  assert.equal(h.userMessages[0].message, "/skill:creating-focus\nName: Initiative\nDescription: New Initiative");
   assert.equal(h.userMessages[0].options?.expandPromptTemplates, true);
+});
+
+test("RPC and headless new focus keep the hint dispatch without a form", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  for (const options of [{ hasUI: true, mode: "rpc" }, { hasUI: false }]) {
+    const h = createHarness(cwd, `session-new-${options.mode ?? "headless"}`, {
+      ...options,
+      custom() { throw new Error("form must not open outside the TUI"); },
+    });
+    await start(h);
+    await h.commands.get("focus").handler("new Release planning", h.ctx);
+    assert.equal(h.customCalls, 0);
+    assert.equal(h.userMessages.length, 1);
+    assert.equal(h.userMessages[0].message, "/skill:creating-focus Release planning");
+    assert.equal(h.userMessages[0].options?.expandPromptTemplates, true);
+  }
+});
+
+test("a failed creation dispatch warns and keeps the prior focus", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const h = createHarness(cwd, "session-new-throw", {
+    hasUI: true,
+    custom: answerForm({ name: "Release", description: "Ship 2.0" }),
+  });
+  await start(h);
+  await use(h, "alpha");
+  const before = h.sessionManager.getBranch().length;
+  h.pi.sendUserMessage = () => { throw new Error("agent busy"); };
+  await h.commands.get("focus").handler("new", h.ctx);
+
+  assert.match(h.notices.at(-1).message, /could not start focus creation: agent busy/);
+  assert.equal(h.notices.at(-1).level, "warning");
+  assert.equal(loadFocusCatalog(cwd).foci.length, 2);
+  assert.equal(h.sessionManager.getBranch().length, before);
+  assert.match(contextText(h), /Focus: Alpha/);
 });
 
 test("new focus without agent dispatch warns and leaves the catalog untouched", async (t) => {

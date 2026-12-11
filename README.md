@@ -62,9 +62,18 @@ Each running agent owns its active and last focus snapshots. Catalog edits do no
 
 - `/focus` — view, switch, or start creating a focus
 - `/focus <query>` — choose an exact/related focus or start a new one
-- `/focus new [hint]` — ask a fixed, four-topic questionnaire in one
-  `ask_user_question` call (when available), then create the focus and
-  `kb/overview.md`.
+  (a new focus opens the form with the query as its description)
+- `/focus new [description]` — in the TUI, open a form with Name and
+  Description (the argument prefills Description). Escape or a blank field
+  sends nothing and writes nothing. After submit, the agent asks the
+  remaining outcome, boundary, completion, and constraint questions in one
+  `ask_user_question` call (when available), then creates the focus and
+  `kb/overview.md`. In RPC and headless hosts, the argument goes to the
+  agent as a hint. A failed hand-off warns and keeps the current focus.
+- `/skill:infer-focus` — on request only, suggest an existing focus that
+  fits the project and conversation, or `/focus on`. It never binds or
+  creates a focus; confirm with `/focus use <id>` or `/focus on`. It stops
+  when nothing fits.
 - `/focus rename [new name]` — rename the active focus or subfocus display
   name without changing IDs, paths, KB, or state. With no name, open an
   editor prefilled with the current name; cancel or blank input changes

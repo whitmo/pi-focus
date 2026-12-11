@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { Type } from "typebox";
+import { showFocusForm, type FocusFormUI, type FocusFormValues } from "./focus-form.ts";
 
 type ToolInfo = { name: string };
 type CommandInfo = { name: string; source?: string };
@@ -36,6 +37,8 @@ type SessionManager = {
 type CommandContext = {
   cwd: string;
   hasUI: boolean;
+  /** Pi run mode; the form needs "tui" because RPC custom() returns undefined. */
+  mode?: string;
   sessionManager: SessionManager;
   isIdle?: () => boolean;
   waitForIdle?: () => Promise<void>;
@@ -43,6 +46,7 @@ type CommandContext = {
     input: (title: string, placeholder?: string) => Promise<string | undefined>;
     editor: (title: string, initial?: string) => Promise<string | undefined>;
     select: (title: string, options: string[]) => Promise<string | undefined>;
+    custom: FocusFormUI["custom"];
     notify: (message: string, level?: "info" | "warning" | "error") => void;
     setStatus: (key: string, value: string | undefined) => void;
     setTitle?: (title: string) => void;
@@ -428,7 +432,8 @@ export default function focusExtension(pi: ExtensionAPI): void {
       if (!sub) {
         await handleChooser(ctx, pi, bindCatalogFocus, "", capabilities());
       } else if (sub === "new") {
-        handleNew(ctx, pi, rest.join(" "));
+        const hint = rest.join(" ");
+        await handleNew(ctx, pi, { description: hint }, hint);
       } else if (sub === "on") {
         const last = current?.binding.last;
         if (!last) {
@@ -532,7 +537,7 @@ async function handleChooser(ctx: CommandContext, pi: ExtensionAPI, bindCatalogF
     return handleNew(ctx, pi);
   }
   if (selected.startsWith("Create new focus")) {
-    return handleNew(ctx, pi, query);
+    return handleNew(ctx, pi, { description: query }, query);
   }
   const focus = matches[options.indexOf(selected)];
   if (focus) bindCatalogFocus(ctx, focus.id, null, true);
@@ -550,12 +555,29 @@ async function handleSwitch(ctx: CommandContext, bindCatalogFocus: BindCatalogFo
   if (focus) bindCatalogFocus(ctx, focus.id, null, true);
 }
 
-function handleNew(ctx: CommandContext, pi: ExtensionAPI, hint = ""): void {
+/**
+ * Start agent-led focus creation. In the TUI, the Name/Description form comes
+ * first and a cancel sends nothing. Other hosts send the hint as before. This
+ * never writes the catalog or binding; only `focus_create` does.
+ */
+async function handleNew(ctx: CommandContext, pi: ExtensionAPI, initial: Partial<FocusFormValues> = {}, hint = ""): Promise<void> {
   if (!pi.sendUserMessage) {
     ctx.ui.notify("focus: agent-led creation unavailable in this host", "warning");
     return;
   }
-  sendFocusMessage(pi, ctx, `/skill:creating-focus${hint.trim() ? ` ${hint.trim()}` : ""}`, true);
+  let message: string;
+  if (ctx.hasUI && ctx.mode === "tui") {
+    const values = await showFocusForm(ctx.ui, initial);
+    if (!values) return;
+    message = `/skill:creating-focus\nName: ${values.name}\nDescription: ${values.description}`;
+  } else {
+    message = `/skill:creating-focus${hint.trim() ? ` ${hint.trim()}` : ""}`;
+  }
+  try {
+    sendFocusMessage(pi, ctx, message, true);
+  } catch (error) {
+    ctx.ui.notify(`focus: could not start focus creation: ${error instanceof Error ? error.message : String(error)}`, "warning");
+  }
 }
 
 async function handleExpand(ctx: CommandContext, bindPath: BindPath): Promise<void> {
