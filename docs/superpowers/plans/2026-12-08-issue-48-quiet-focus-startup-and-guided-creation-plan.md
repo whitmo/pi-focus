@@ -184,8 +184,8 @@ Forward other keys to the active `Input`.
     `expandPromptTemplates: true`; catalog still has 2 foci.
   - Cancel → no message, catalog unchanged, binding unchanged.
   - Chooser `Create new focus "New Initiative"` via
-    `/skill:focus focus on New Initiative` → form Name prefilled
-    `New Initiative`; submit → one message.
+    `/skill:focus focus on New Initiative` → form Description prefilled
+    `New Initiative`, Name empty; submit → one message.
   - `mode: "rpc"`, `hasUI: true` and headless `hasUI: false`:
     `/focus new Release planning` → no `custom` call; one message
     `/skill:creating-focus Release planning` (today's format).
@@ -208,7 +208,7 @@ Forward other keys to the active `Input`.
   Callers: command `new` →
   `await handleNew(ctx, pi, { description: hint }, hint)`; chooser
   `Create a new focus` → `handleNew(ctx, pi)`; chooser
-  `Create new focus "<query>"` → `handleNew(ctx, pi, { name: query }, query)`.
+  `Create new focus "<query>"` → `handleNew(ctx, pi, { description: query }, query)`.
 - [ ] **Step 8:** In README "Commands", describe `/focus new [description]`:
   TUI opens a Name/Description form, then one questionnaire for missing
   topics; other hosts send the hint to the skill.
@@ -230,8 +230,9 @@ Forward other keys to the active `Input`.
   `name: infer-focus`, a `description` that starts "Use only when the user
   runs /skill:infer-focus", and `disable-model-invocation: true`. Body: the
   read sources, the four outcomes (one match → `/focus use <id>`; several →
-  list and ask the user to pick with `/focus use <id>`; earlier focus in this
-  session → `/focus on`; none → say so and stop, may mention `/focus new`),
+  list and ask the user to pick with `/focus use <id>`; observable saved
+  prior binding in this session → `/focus on` without inferring it solely
+  from conversation text; none → say so and stop, may mention `/focus new`),
   and the prohibitions (no `focus_create`, no binding change, no writes, no
   weak match stated as certain). Skills load from `skills/` via
   `resources_discover`; no code change.
@@ -244,12 +245,14 @@ Forward other keys to the active `Input`.
 
 ### Task 5: Verify and hand off
 
-- [ ] **Step 1:** `npm test && npm run typecheck && git diff --check` → PASS.
-- [ ] **Step 2:** `git diff origin/main...HEAD --stat`: only the earlier
-  focus commits, `.patchmill/` skills and `patchmill.config.json`, the docs,
-  and this change. No `.patchmill/runs/`, no unrelated package changes.
-- [ ] **Step 3:** Patchmill opens the single PR against `main`. Do not merge
-  into local `main`.
+- [ ] **Step 1:** `npm test && npm run typecheck && git diff --check && git show --check HEAD` → PASS.
+- [ ] **Step 2:** Fetch `origin/main`, inspect `git diff origin/main...HEAD`
+  (not just `--stat`) for all earlier focus commits, `.patchmill/` skills,
+  `patchmill.config.json`, the docs, and this change. Confirm no generated
+  `.patchmill/runs/`, unrelated package changes, or missing prior commits.
+- [ ] **Step 3:** Confirm one implementation PR targets current `main`,
+  links issue #48, and reports checks and exclusions. Do not merge into
+  local `main`; clean idle owned worktrees/branches after handoff.
 
 ## Visual explanation
 
@@ -303,4 +306,8 @@ Call change for `/focus new` (Task 3):
 - Confirmation: not needed (no blockers).
 - Final body SHA-256: spec `f698155783048a4b78245e3512ac26355493da17dc429d77a77482028f6d5d2c`; plan `483861db81dc6cabfbf84f664349944ac4030e7f2cc3458cf384618dce3746f6`. These differ from the
   reviewed hashes only by the blank line added before this record.
-- Outcome: `ready`.
+- Outcome: `ready` for the reviewed revision. Subsequent operator corrections
+  align the chooser hint, session-local history wording, and final PR checks
+  with the approved source design/plan. The hashes above describe the earlier
+  reviewed revision, not the current document; review these corrections before
+  implementation.

@@ -118,9 +118,9 @@ screen.
   and wide characters.
 
 **Prefill.** `/focus new <text>` puts the text in Description, as the
-approved design says. The chooser's `Create new focus "<query>"` choice puts
-the query in Name, because there the query is the focus the user asked for.
-The chooser's plain `Create a new focus` choice opens an empty form.
+approved design says. The chooser's `Create new focus "<query>"` choice also puts the query
+in Description, leaving Name for the user to provide. The chooser's plain
+`Create a new focus` choice opens an empty form.
 
 **Dispatch.** `handleNew` becomes async and is awaited by every caller. After
 a submit, it sends one message with `expandPromptTemplates: true`:
@@ -149,8 +149,9 @@ context, the conversation, and local project files. Then:
   `/focus use <id>`.
 - Several possible matches: list them with evidence and ask the user to choose
   one by running `/focus use <id>`.
-- The conversation shows this session had a focus earlier: suggest
-  `/focus on`.
+- The current session's saved binding history establishes a previous
+  focus: suggest `/focus on`. Conversation text alone is not proof of a
+  previous binding; when that history is not observable, do not guess.
 - No defensible match: say so and stop. It may mention `/focus new`.
 
 It never calls `focus_create`, never changes a binding, and never writes files.
@@ -255,4 +256,7 @@ session_start
 - Confirmation: not needed (no blockers).
 - Final body SHA-256: spec `f698155783048a4b78245e3512ac26355493da17dc429d77a77482028f6d5d2c`; plan `483861db81dc6cabfbf84f664349944ac4030e7f2cc3458cf384618dce3746f6`. These differ from the
   reviewed hashes only by the blank line added before this record.
-- Outcome: `ready`.
+- Outcome: `ready` for the reviewed revision. Later operator corrections
+  align chooser prefill and session-local history with the approved design;
+  the hashes above refer to the earlier revision. Review those corrections
+  before implementing.
