@@ -353,6 +353,50 @@ test("extension instances keep context and guards session-local without changing
   assert.equal(b.setActiveToolsCalls, 0);
 });
 
+test("fresh startup and /new with UI are silent and unbound", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  for (const reason of ["startup", "new"]) {
+    let customCalls = 0;
+    const h = createHarness(cwd, `quiet-${reason}`, {
+      hasUI: true,
+      select() { return "Create a new focus"; },
+      custom() { customCalls += 1; return undefined; },
+    });
+    await start(h, reason);
+    assert.equal(h.selectCalls, 0, `${reason} must not open the chooser`);
+    assert.equal(customCalls, 0, `${reason} must not open the form`);
+    assert.equal(h.userMessages.length, 0);
+    assert.equal(contextText(h), "");
+    const last = h.sessionManager.getBranch().at(-1);
+    assert.equal(last.customType, FOCUS_BINDING_CUSTOM_TYPE);
+    assert.equal(restoreFocusBinding(h.sessionManager.getBranch()).binding.active, null);
+  }
+});
+
+test("resume and reload without a valid binding are silent and unbound", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const branches = {
+    empty: [],
+    malformed: [{ id: "bad", type: "custom", customType: FOCUS_BINDING_CUSTOM_TYPE, data: { version: 99, junk: true } }],
+  };
+  for (const reason of ["resume", "reload"]) {
+    for (const [label, branch] of Object.entries(branches)) {
+      const h = createHarness(cwd, `${reason}-${label}`, {
+        hasUI: true,
+        branch: structuredClone(branch),
+        select() { return "Create a new focus"; },
+      });
+      await start(h, reason);
+      assert.equal(h.selectCalls, 0, `${reason}/${label} must not open a dialog`);
+      assert.equal(h.userMessages.length, 0);
+      assert.equal(contextText(h), "", `${reason}/${label} stays unbound`);
+      assert.equal(restoreFocusBinding(h.sessionManager.getBranch())?.binding.active ?? null, null);
+    }
+  }
+});
+
 test("reload, fresh starts, fork/clone, tree, and shutdown follow the standalone lifecycle", async (t) => {
   const { cwd } = createCatalog();
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
@@ -388,6 +432,7 @@ test("reload, fresh starts, fork/clone, tree, and shutdown follow the standalone
   assert.equal(restoreFocusBinding(resume.sessionManager.getBranch()).binding.active.focus.id, "alpha");
   assert.equal(resume.sessionManager.getBranch().length, 1);
   assert.match(contextText(resume), /Focus: Alpha/);
+  assert.equal(resume.selectCalls, 0, "resume must not open a focus dialog");
 
   for (const action of ["fork", "clone"]) {
     const child = createHarness(cwd, `${action}-session`, { branch: [{

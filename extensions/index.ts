@@ -256,7 +256,6 @@ export default function focusExtension(pi: ExtensionAPI): void {
 
     current = null;
     appendLocal(ctx, null, null);
-    if (ctx.hasUI) await handleChooser(ctx, pi, bindCatalogFocus, "", capabilities());
   });
 
   pi.on("session_tree", (_event, ctx: CommandContext) => {
