@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { createFocus, createSubfocus, retireFocus, updateFocus } from "../extensions/focus-core.mjs";
+import { getKeybindings } from "@earendil-works/pi-tui";
+
+import { createFocus, createSubfocus, retireFocus, updateFocus, updateSubfocus } from "../extensions/focus-core.mjs";
 import { findFocusPath } from "../extensions/focus-core.mjs";
 import { FOCUS_BINDING_CUSTOM_TYPE, createLocalFocusBinding, restoreFocusBinding } from "../extensions/focus-session.mjs";
-import { loadFocusCatalog, updateFocusCatalog } from "../extensions/focus-store.mjs";
+import { ensureContainerDirectories, loadFocusCatalog, readKnowledgeEntry, updateFocusCatalog } from "../extensions/focus-store.mjs";
 
 const require = createRequire(import.meta.url);
 const { createJiti } = require("jiti");
@@ -40,11 +42,13 @@ function createHarness(cwd, sessionId, options = {}) {
   const events = new Map();
   const bus = new Map();
   const commands = new Map();
+  const tools = new Map();
   const notices = [];
   const userMessages = [];
   const status = new Map();
   const uiChanges = [];
   let selectCalls = 0;
+  let customCalls = 0;
   let setActiveToolsCalls = 0;
   let waitForIdleCalls = 0;
   let idle = options.isIdle ?? true;
@@ -61,6 +65,7 @@ function createHarness(cwd, sessionId, options = {}) {
     on(name, handler) { events.set(name, handler); },
     events: { on(name, handler) { bus.set(name, handler); return () => bus.delete(name); } },
     registerCommand(name, command) { commands.set(name, command); },
+    registerTool(tool) { tools.set(tool.name, tool); },
     sendUserMessage(message, options) { userMessages.push({ message, options }); },
     appendEntry(customType, data) {
       sessionManager.branch.push({
@@ -84,6 +89,7 @@ function createHarness(cwd, sessionId, options = {}) {
   const ctx = {
     cwd,
     hasUI: options.hasUI ?? false,
+    mode: "mode" in options ? options.mode : (options.hasUI ? "tui" : undefined),
     sessionManager,
     isIdle() { return idle; },
     async waitForIdle() {
@@ -98,6 +104,7 @@ function createHarness(cwd, sessionId, options = {}) {
       },
       async input(title, placeholder) { return options.input?.(title, placeholder); },
       async editor(title, initial) { return options.editor?.(title, initial); },
+      async custom(factory) { customCalls += 1; return options.custom?.(factory); },
       notify(message, level) { notices.push({ message, level }); },
       setStatus(key, value) { uiChanges.push({ key, value }); status.set(key, value); },
       setTitle(value) { uiChanges.push({ key: "title", value }); },
@@ -112,6 +119,7 @@ function createHarness(cwd, sessionId, options = {}) {
     commands,
     ctx,
     events,
+    tools,
     notices,
     pi,
     status,
@@ -119,6 +127,7 @@ function createHarness(cwd, sessionId, options = {}) {
     sessionManager,
     userMessages,
     get selectCalls() { return selectCalls; },
+    get customCalls() { return customCalls; },
     get setActiveToolsCalls() { return setActiveToolsCalls; },
     get waitForIdleCalls() { return waitForIdleCalls; },
     set activeTools(value) { activeTools = [...value]; },
@@ -141,6 +150,24 @@ function bindChild(harness, focus) {
     acknowledge(result) { acknowledgement = result; },
   });
   return acknowledgement;
+}
+
+function focusFiles(cwd, relative = "") {
+  const root = join(cwd, ".agents", "focus");
+  return Object.fromEntries(readdirSync(join(root, relative), { withFileTypes: true }).flatMap((entry) => {
+    const path = join(relative, entry.name);
+    return entry.isDirectory()
+      ? Object.entries(focusFiles(cwd, path))
+      : [[path, readFileSync(join(root, path))]];
+  }));
+}
+
+function seedFocusData(cwd) {
+  for (const subfocusId of [null, "alpha-child"]) {
+    const paths = ensureContainerDirectories(cwd, "alpha", subfocusId);
+    writeFileSync(join(paths.kb, "overview.md"), "# Keep these notes\n");
+    writeFileSync(join(paths.state, "legacy.json"), '{"user":"do not convert or remove"}\n');
+  }
 }
 
 function contextText(harness) {
@@ -332,6 +359,50 @@ test("extension instances keep context and guards session-local without changing
   assert.equal(b.setActiveToolsCalls, 0);
 });
 
+test("fresh startup and /new with UI are silent and unbound", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  for (const reason of ["startup", "new"]) {
+    let customCalls = 0;
+    const h = createHarness(cwd, `quiet-${reason}`, {
+      hasUI: true,
+      select() { return "Create a new focus"; },
+      custom() { customCalls += 1; return undefined; },
+    });
+    await start(h, reason);
+    assert.equal(h.selectCalls, 0, `${reason} must not open the chooser`);
+    assert.equal(customCalls, 0, `${reason} must not open the form`);
+    assert.equal(h.userMessages.length, 0);
+    assert.equal(contextText(h), "");
+    const last = h.sessionManager.getBranch().at(-1);
+    assert.equal(last.customType, FOCUS_BINDING_CUSTOM_TYPE);
+    assert.equal(restoreFocusBinding(h.sessionManager.getBranch()).binding.active, null);
+  }
+});
+
+test("resume and reload without a valid binding are silent and unbound", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const branches = {
+    empty: [],
+    malformed: [{ id: "bad", type: "custom", customType: FOCUS_BINDING_CUSTOM_TYPE, data: { version: 99, junk: true } }],
+  };
+  for (const reason of ["resume", "reload"]) {
+    for (const [label, branch] of Object.entries(branches)) {
+      const h = createHarness(cwd, `${reason}-${label}`, {
+        hasUI: true,
+        branch: structuredClone(branch),
+        select() { return "Create a new focus"; },
+      });
+      await start(h, reason);
+      assert.equal(h.selectCalls, 0, `${reason}/${label} must not open a dialog`);
+      assert.equal(h.userMessages.length, 0);
+      assert.equal(contextText(h), "", `${reason}/${label} stays unbound`);
+      assert.equal(restoreFocusBinding(h.sessionManager.getBranch())?.binding.active ?? null, null);
+    }
+  }
+});
+
 test("reload, fresh starts, fork/clone, tree, and shutdown follow the standalone lifecycle", async (t) => {
   const { cwd } = createCatalog();
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
@@ -367,6 +438,7 @@ test("reload, fresh starts, fork/clone, tree, and shutdown follow the standalone
   assert.equal(restoreFocusBinding(resume.sessionManager.getBranch()).binding.active.focus.id, "alpha");
   assert.equal(resume.sessionManager.getBranch().length, 1);
   assert.match(contextText(resume), /Focus: Alpha/);
+  assert.equal(resume.selectCalls, 0, "resume must not open a focus dialog");
 
   for (const action of ["fork", "clone"]) {
     const child = createHarness(cwd, `${action}-session`, { branch: [{
@@ -428,6 +500,272 @@ test("catalog mutations rebind only their own session and deletion leaves peer s
   assert.match(contextText(b), /Focus captured revision: 1/);
 });
 
+for (const subfocusId of [null, "alpha-child"]) {
+  const targetKind = subfocusId ? "subfocus" : "focus";
+  test(`rename changes only the active ${targetKind} name and revision and refreshes only its caller`, async (t) => {
+    const { cwd } = createCatalog();
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    seedFocusData(cwd);
+    const caller = createHarness(cwd, "rename-caller");
+    const peer = createHarness(cwd, "rename-peer");
+    await start(caller);
+    await start(peer);
+    for (const h of [caller, peer]) {
+      assert.deepEqual(bindChild(h, { focusId: "alpha", ...(subfocusId ? { subfocusId } : {}) }), { ok: true });
+    }
+    const peerBefore = structuredClone(peer.sessionManager.getBranch());
+    const peerContext = contextText(peer);
+    const catalogBefore = loadFocusCatalog(cwd);
+    const filesBefore = focusFiles(cwd);
+    const descriptor = subfocusId
+      ? join("foci", "alpha", "subfocuses", subfocusId, "subfocus.md")
+      : join("foci", "alpha", "focus.md");
+
+    await caller.commands.get("focus").handler("rename Release planning", caller.ctx);
+
+    const after = loadFocusCatalog(cwd);
+    const beforeTarget = subfocusId ? catalogBefore.foci[0].subfocuses[0] : catalogBefore.foci[0];
+    const afterTarget = subfocusId ? after.foci[0].subfocuses[0] : after.foci[0];
+    assert.equal(afterTarget.name, "Release planning");
+    assert.equal(afterTarget.revision, beforeTarget.revision + 1);
+    assert.deepEqual(afterTarget, {
+      ...beforeTarget, name: "Release planning", revision: beforeTarget.revision + 1, updatedAt: afterTarget.updatedAt,
+    });
+    const expectedCatalog = structuredClone(catalogBefore);
+    if (subfocusId) expectedCatalog.foci[0].subfocuses[0] = afterTarget;
+    else expectedCatalog.foci[0] = afterTarget;
+    assert.deepEqual(after, expectedCatalog);
+    const filesAfter = focusFiles(cwd);
+    delete filesBefore[descriptor];
+    delete filesAfter[descriptor];
+    assert.deepEqual(filesAfter, filesBefore, "rename must not move paths or rewrite user data");
+    assert.deepEqual(peer.sessionManager.getBranch(), peerBefore);
+    assert.equal(contextText(peer), peerContext);
+    assert.match(contextText(caller), subfocusId ? /Subfocus: Release planning/ : /Focus: Release planning/);
+    const saved = restoreFocusBinding(caller.sessionManager.getBranch()).binding;
+    assert.deepEqual(saved.active, findFocusPath(after, "alpha", subfocusId));
+    assert.deepEqual(saved.last, saved.active);
+    const resumed = createHarness(cwd, "rename-caller", { branch: caller.sessionManager.getBranch() });
+    await start(resumed, "resume");
+    assert.equal(contextText(resumed), contextText(caller));
+    assert.equal(caller.setActiveToolsCalls, 0);
+  });
+
+  test(`rename prompts with the active ${targetKind} name and cancel or blank input changes nothing`, async (t) => {
+    const { cwd } = createCatalog();
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    let answer;
+    const prompts = [];
+    const h = createHarness(cwd, "rename-ui", {
+      hasUI: true,
+      input() { assert.fail("a placeholder is not a prefilled name; use the editor API"); },
+      editor(_title, initial) { prompts.push(initial); return answer; },
+    });
+    await start(h);
+    assert.deepEqual(bindChild(h, { focusId: "alpha", ...(subfocusId ? { subfocusId } : {}) }), { ok: true });
+    const branch = structuredClone(h.sessionManager.getBranch());
+    const files = focusFiles(cwd);
+    const originalName = subfocusId ? "Alpha child" : "Alpha";
+    for (answer of [undefined, "", "   "]) {
+      await h.commands.get("focus").handler("rename", h.ctx);
+      assert.equal(prompts.at(-1), originalName);
+      assert.deepEqual(h.sessionManager.getBranch(), branch);
+      assert.deepEqual(focusFiles(cwd), files);
+    }
+    answer = "Renamed interactively";
+    await h.commands.get("focus").handler("rename", h.ctx);
+    assert.deepEqual(prompts, Array(4).fill(originalName));
+    const active = restoreFocusBinding(h.sessionManager.getBranch()).binding.active;
+    assert.equal((active.subfocus ?? active.focus).name, answer);
+  });
+
+  test(`rename rejects a stale captured ${targetKind} revision without overwriting catalog changes`, async (t) => {
+    const { cwd } = createCatalog();
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    const h = createHarness(cwd, "stale-rename");
+    await start(h);
+    assert.deepEqual(bindChild(h, { focusId: "alpha", ...(subfocusId ? { subfocusId } : {}) }), { ok: true });
+    const branch = structuredClone(h.sessionManager.getBranch());
+    const active = restoreFocusBinding(branch).binding.active;
+    const target = active.subfocus ?? active.focus;
+    const expected = { createdAt: target.createdAt, revision: target.revision };
+    updateFocusCatalog(cwd, (catalog) => subfocusId
+      ? updateSubfocus(catalog, "alpha", subfocusId, expected, { goals: "Peer edit" }, NOW)
+      : updateFocus(catalog, "alpha", expected, { goals: "Peer edit" }, NOW));
+    const files = focusFiles(cwd);
+    h.notices.length = 0;
+
+    await h.commands.get("focus").handler("rename Must not overwrite", h.ctx);
+
+    assert.match(h.notices.at(-1)?.message ?? "", /stale.*revision/i);
+    assert.equal(h.notices.at(-1).level, "warning");
+    assert.deepEqual(focusFiles(cwd), files);
+    assert.deepEqual(h.sessionManager.getBranch(), branch);
+    assert.doesNotMatch(contextText(h), /Peer edit|Must not overwrite/);
+  });
+}
+
+test("subfocus rename preserves its captured parent context and tool guard after peer edits", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const h = createHarness(cwd, "rename-child-parent");
+  await start(h);
+  assert.deepEqual(bindChild(h, { focusId: "alpha", subfocusId: "alpha-child" }), { ok: true });
+  const original = restoreFocusBinding(h.sessionManager.getBranch()).binding.active;
+  updateFocusCatalog(cwd, (catalog) => updateFocus(catalog, "alpha", {
+    createdAt: original.focus.createdAt, revision: original.focus.revision,
+  }, { goals: "Peer parent goal", activation: { tools: ["bash"] } }, NOW));
+
+  await h.commands.get("focus").handler("rename New child name", h.ctx);
+
+  const active = restoreFocusBinding(h.sessionManager.getBranch()).binding.active;
+  assert.deepEqual(active.focus, original.focus);
+  assert.equal(active.subfocus.name, "New child name");
+  assert.equal(active.subfocus.revision, original.subfocus.revision + 1);
+  assert.equal(loadFocusCatalog(cwd).foci[0].goals, "Peer parent goal");
+  assert.equal(h.events.get("tool_call")({ toolName: "read" }, h.ctx), undefined);
+  assert.equal(h.events.get("tool_call")({ toolName: "bash" }, h.ctx).block, true);
+  assert.doesNotMatch(contextText(h), /Peer parent goal/);
+  const resumed = createHarness(cwd, "rename-child-parent", { branch: h.sessionManager.getBranch() });
+  await start(resumed, "resume");
+  assert.equal(contextText(resumed), contextText(h));
+});
+
+test("headless rename without a name warns and unbound rename leaves state untouched", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const h = createHarness(cwd, "headless-rename", {
+    editor() { assert.fail("headless rename must not open a dialog"); },
+  });
+  await start(h);
+  const files = focusFiles(cwd);
+  const unbound = structuredClone(h.sessionManager.getBranch());
+  await h.commands.get("focus").handler("rename New name", h.ctx);
+  assert.deepEqual(h.sessionManager.getBranch(), unbound);
+  assert.deepEqual(focusFiles(cwd), files);
+  await use(h, "alpha");
+  const bound = structuredClone(h.sessionManager.getBranch());
+  h.notices.length = 0;
+  await h.commands.get("focus").handler("rename", h.ctx);
+  assert.equal(h.notices.at(-1)?.level, "warning");
+  assert.deepEqual(h.sessionManager.getBranch(), bound);
+  assert.deepEqual(focusFiles(cwd), files);
+});
+
+test("drop returns a subfocus to its captured parent even after the catalog parent is edited and retired", async (t) => {
+  const { cwd, alpha } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  seedFocusData(cwd);
+  const h = createHarness(cwd, "drop-child");
+  const peer = createHarness(cwd, "drop-peer");
+  await start(h);
+  await start(peer);
+  for (const session of [h, peer]) {
+    assert.deepEqual(bindChild(session, { focusId: "alpha", subfocusId: "alpha-child" }), { ok: true });
+  }
+  const original = restoreFocusBinding(h.sessionManager.getBranch()).binding.active;
+  const peerBefore = structuredClone(peer.sessionManager.getBranch());
+  const edited = updateFocusCatalog(cwd, (catalog) => updateFocus(catalog, "alpha", {
+    createdAt: alpha.focus.createdAt, revision: alpha.focus.revision,
+  }, { goals: "New parent goal", activation: { tools: ["bash"] } }, NOW));
+  updateFocusCatalog(cwd, (catalog) => retireFocus(catalog, "alpha", {
+    createdAt: edited.focus.createdAt, revision: edited.focus.revision,
+  }));
+  const files = focusFiles(cwd);
+
+  await h.commands.get("focus").handler("drop", h.ctx);
+
+  const saved = restoreFocusBinding(h.sessionManager.getBranch()).binding;
+  assert.deepEqual(saved.active, { focus: original.focus, subfocus: null });
+  assert.deepEqual(saved.last, saved.active);
+  assert.deepEqual(focusFiles(cwd), files, "drop must not edit or delete catalog, KB, or state files");
+  assert.deepEqual(peer.sessionManager.getBranch(), peerBefore);
+  assert.match(contextText(peer), /Subfocus: Alpha child/);
+  assert.match(contextText(h), /Alpha goal/);
+  assert.doesNotMatch(contextText(h), /Subfocus:|New parent goal/);
+  assert.equal(h.events.get("tool_call")({ toolName: "read" }, h.ctx), undefined);
+  const resumed = createHarness(cwd, "drop-child", { branch: h.sessionManager.getBranch() });
+  await start(resumed, "resume");
+  assert.equal(contextText(resumed), contextText(h));
+});
+
+test("drop unbinds a top-level focus non-destructively and resume/on restores its captured last snapshot", async (t) => {
+  const { cwd, alpha } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  seedFocusData(cwd);
+  const h = createHarness(cwd, "drop-top");
+  await start(h);
+  await use(h, "alpha");
+  const original = restoreFocusBinding(h.sessionManager.getBranch()).binding.active;
+  updateFocusCatalog(cwd, (catalog) => updateFocus(catalog, "alpha", {
+    createdAt: alpha.focus.createdAt, revision: alpha.focus.revision,
+  }, { goals: "Later catalog goal" }, NOW));
+  const files = focusFiles(cwd);
+
+  await h.commands.get("focus").handler("drop", h.ctx);
+
+  const saved = restoreFocusBinding(h.sessionManager.getBranch()).binding;
+  assert.equal(saved.active, null);
+  assert.deepEqual(saved.last, original);
+  assert.equal(contextText(h), "");
+  assert.equal(h.status.get("focus"), undefined);
+  assert.equal(h.events.get("tool_call")({ toolName: "bash" }, h.ctx), undefined);
+  assert.deepEqual(focusFiles(cwd), files);
+  const resumed = createHarness(cwd, "drop-top", { branch: h.sessionManager.getBranch() });
+  await start(resumed, "resume");
+  assert.equal(contextText(resumed), "");
+  await resumed.commands.get("focus").handler("on", resumed.ctx);
+  assert.deepEqual(restoreFocusBinding(resumed.sessionManager.getBranch()).binding.active, original);
+  assert.doesNotMatch(contextText(resumed), /Later catalog goal/);
+});
+
+test("drop with no active focus is harmless and retains the previous snapshot", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const h = createHarness(cwd, "drop-unbound");
+  await start(h);
+  for (const hasLast of [false, true]) {
+    if (hasLast) {
+      await use(h, "alpha");
+      await h.commands.get("focus").handler("off", h.ctx);
+    }
+    const binding = restoreFocusBinding(h.sessionManager.getBranch()).binding;
+    const files = focusFiles(cwd);
+    await h.commands.get("focus").handler("drop", h.ctx);
+    assert.deepEqual(restoreFocusBinding(h.sessionManager.getBranch()).binding, binding);
+    assert.deepEqual(focusFiles(cwd), files);
+    assert.equal(contextText(h), "");
+  }
+});
+
+for (const command of ["rename New name", "drop"]) {
+  for (const afterAppend of [false, true]) {
+    test(`${command.split(" ")[0]} reconciles persistence failure ${afterAppend ? "after" : "before"} append without claiming success`, async (t) => {
+      const { cwd } = createCatalog();
+      t.after(() => rmSync(cwd, { recursive: true, force: true }));
+      const h = createHarness(cwd, "failed-binding");
+      await start(h);
+      await use(h, "alpha");
+      const branch = structuredClone(h.sessionManager.getBranch());
+      if (afterAppend) h.throwAfterAppend = true;
+      else h.pi.appendEntry = () => { throw new Error("persistence failed before leaf advance"); };
+      h.notices.length = 0;
+
+      await h.commands.get("focus").handler(command, h.ctx);
+
+      assert.match(h.notices.at(-1)?.message ?? "", /persistence failed/i);
+      assert.equal(h.notices.some((notice) => notice.level === "info"), false, "failure must not announce success");
+      const saved = restoreFocusBinding(h.sessionManager.getBranch()).binding;
+      if (!afterAppend) assert.deepEqual(h.sessionManager.getBranch(), branch);
+      else if (command === "drop") assert.equal(saved.active, null);
+      else assert.equal(saved.active.focus.name, "New name");
+      const resumed = createHarness(cwd, "failed-binding", { branch: h.sessionManager.getBranch() });
+      await start(resumed, "resume");
+      assert.equal(contextText(resumed), contextText(h));
+    });
+  }
+}
+
 test("focus context stays hidden in the system prompt instead of adding transcript messages", async (t) => {
   const { cwd } = createCatalog();
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
@@ -476,13 +814,80 @@ test("argument-bearing focus skill input preserves idle input and rejects in-fli
   assert.equal(h.userMessages.length, 0);
 });
 
-test("argument-bearing focus skill input can create through the existing chooser", async (t) => {
+/**
+ * Answer the new-focus form like a user: record the prefilled screen, then
+ * replace each field and submit, or press Escape when `values` is missing.
+ */
+function answerForm(values, screens = []) {
+  return (factory) => new Promise((resolve) => {
+    const form = factory({ requestRender() {} }, { fg(_color, text) { return text; } }, getKeybindings(), resolve);
+    screens.push(form.render(80).join("\n").replace(/\x1b_[^\x07]*\x07/g, ""));
+    if (!values) {
+      form.handleInput("\x1b");
+      return;
+    }
+    const fill = (text) => {
+      form.handleInput("\x15"); // ctrl+u clears to line start
+      for (const ch of text) form.handleInput(ch);
+    };
+    // The form starts on Name when Name is empty.
+    fill(values.name);
+    form.handleInput("\t");
+    fill(values.description);
+    form.handleInput("\r");
+  });
+}
+
+test("new focus in the TUI opens the form first and sends one labeled skill message", async (t) => {
   const { cwd } = createCatalog();
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const screens = [];
+  const h = createHarness(cwd, "session-new-focus", {
+    hasUI: true,
+    custom: answerForm({ name: "Release", description: "Ship 2.0" }, screens),
+    input() { throw new Error("creation must not use fixed input dialogs"); },
+    editor() { throw new Error("creation must not use fixed editors"); },
+  });
+  await start(h);
+  await h.commands.get("focus").handler("new Ship 2.0", h.ctx);
+
+  assert.equal(h.customCalls, 1);
+  assert.match(screens[0], /Description\s+Ship 2\.0/, "hint prefills Description");
+  assert.match(screens[0], /^›Name\s*$/m, "Name starts empty and active");
+  assert.equal(loadFocusCatalog(cwd).foci.length, 2);
+  assert.equal(contextText(h), "");
+  assert.equal(h.userMessages.length, 1);
+  assert.equal(h.userMessages[0].message, "/skill:creating-focus\nName: Release\nDescription: Ship 2.0");
+  assert.equal(h.userMessages[0].options?.expandPromptTemplates, true);
+});
+
+test("cancelling the new focus form sends nothing and changes nothing", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const h = createHarness(cwd, "session-new-cancel", { hasUI: true, custom: answerForm(undefined) });
+  await start(h);
+  await use(h, "alpha");
+  const before = h.sessionManager.getBranch().length;
+  const messagesBefore = h.userMessages.length;
+  await h.commands.get("focus").handler("new", h.ctx);
+
+  assert.equal(h.customCalls, 1);
+  assert.equal(h.userMessages.length, messagesBefore, "cancel sends no message");
+  assert.equal(loadFocusCatalog(cwd).foci.length, 2);
+  assert.equal(h.sessionManager.getBranch().length, before);
+  assert.match(contextText(h), /Focus: Alpha/);
+});
+
+test("chooser and argument-bearing focus input open the form with the query as description", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const screens = [];
   const h = createHarness(cwd, "session-focus-create", {
     hasUI: true,
     select(_title, choices) { return choices.find((choice) => choice.startsWith("Create new focus")); },
-    editor(title) { return title === "Goals" ? "Ship the new initiative" : ""; },
+    custom: answerForm({ name: "Initiative", description: "New Initiative" }, screens),
+    input() { throw new Error("creation must not use fixed input dialogs"); },
+    editor() { throw new Error("creation must not use fixed editors"); },
   });
   await start(h);
 
@@ -491,10 +896,131 @@ test("argument-bearing focus skill input can create through the existing chooser
     source: "interactive",
   }, h.ctx);
   assert.deepEqual(result, { action: "handled" });
-  assert.equal(loadFocusCatalog(cwd).foci.some((focus) => focus.name === "New Initiative"), true);
-  assert.match(contextText(h), /Ship the new initiative/);
-  assert.equal(h.userMessages.length, 0);
-  assert.deepEqual(h.notices.at(-1), { message: "focus: New Initiative", level: "info" });
+  assert.match(screens[0], /Description\s+New Initiative/);
+  assert.equal(loadFocusCatalog(cwd).foci.length, 2);
+  assert.equal(h.userMessages.length, 1);
+  assert.equal(h.userMessages[0].message, "/skill:creating-focus\nName: Initiative\nDescription: New Initiative");
+  assert.equal(h.userMessages[0].options?.expandPromptTemplates, true);
+});
+
+test("RPC and headless new focus keep the hint dispatch without a form", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  for (const options of [{ hasUI: true, mode: "rpc" }, { hasUI: false }]) {
+    const h = createHarness(cwd, `session-new-${options.mode ?? "headless"}`, {
+      ...options,
+      custom() { throw new Error("form must not open outside the TUI"); },
+    });
+    await start(h);
+    await h.commands.get("focus").handler("new Release planning", h.ctx);
+    assert.equal(h.customCalls, 0);
+    assert.equal(h.userMessages.length, 1);
+    assert.equal(h.userMessages[0].message, "/skill:creating-focus Release planning");
+    assert.equal(h.userMessages[0].options?.expandPromptTemplates, true);
+  }
+});
+
+test("a failed creation dispatch warns and keeps the prior focus", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const h = createHarness(cwd, "session-new-throw", {
+    hasUI: true,
+    custom: answerForm({ name: "Release", description: "Ship 2.0" }),
+  });
+  await start(h);
+  await use(h, "alpha");
+  const before = h.sessionManager.getBranch().length;
+  h.pi.sendUserMessage = () => { throw new Error("agent busy"); };
+  await h.commands.get("focus").handler("new", h.ctx);
+
+  assert.match(h.notices.at(-1).message, /could not start focus creation: agent busy/);
+  assert.equal(h.notices.at(-1).level, "warning");
+  assert.equal(loadFocusCatalog(cwd).foci.length, 2);
+  assert.equal(h.sessionManager.getBranch().length, before);
+  assert.match(contextText(h), /Focus: Alpha/);
+});
+
+test("new focus without agent dispatch warns and leaves the catalog untouched", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const h = createHarness(cwd, "session-no-dispatch", { omitSendUserMessage: true });
+  await start(h);
+  await h.commands.get("focus").handler("new", h.ctx);
+  assert.equal(loadFocusCatalog(cwd).foci.length, 2);
+  assert.match(h.notices.at(-1).message, /agent-led creation unavailable/i);
+});
+
+test("focus_create persists a wiki and binds only the requesting session", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const author = createHarness(cwd, "wiki-author");
+  const peer = createHarness(cwd, "wiki-peer");
+  await start(author);
+  await start(peer);
+  await use(author, "alpha");
+  await use(peer, "beta");
+  const wiki = "# Release planning\n\nPrepare the next release with a reproducible checklist.\n\n## Next actions\n\n- Review open pull requests.\n";
+
+  assert.equal(author.events.get("tool_call")({ toolName: "focus_create" }, author.ctx), undefined);
+  assert.equal(author.events.get("tool_call")({ toolName: "ask_user_question" }, author.ctx), undefined);
+  assert.match(author.events.get("tool_call")({ toolName: "bash" }, author.ctx).reason, /not declared/);
+  const result = await author.tools.get("focus_create").execute("create", {
+    name: "Release planning", goals: "Ship the release", scope: "Release workflow",
+    constraints: "No production deploys", refs: ["issue-21"], wiki,
+  }, undefined, undefined, author.ctx);
+
+  assert.equal(result.isError, undefined);
+  assert.match(result.content[0].text, /release-planning/);
+  assert.equal(readKnowledgeEntry(cwd, "release-planning", "overview"), wiki);
+  const created = loadFocusCatalog(cwd).foci.find((focus) => focus.id === "release-planning");
+  assert.equal(created.goals, "Ship the release");
+  assert.deepEqual(created.refs, ["issue-21"]);
+  assert.match(contextText(author), /Focus: Release planning/);
+  assert.match(contextText(peer), /Focus: Beta/);
+});
+
+test("focus_create accepts a walkthrough with eleven reference paths", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const h = createHarness(cwd, "walkthrough-author");
+  await start(h);
+  const refs = Array.from({ length: 11 }, (_, i) => `docs/reference-${i}.md`);
+  const constraints = "No irreversible action without a human decision. ".repeat(14);
+  const result = await h.tools.get("focus_create").execute("create", {
+    name: "Stage-1 bridge walkthrough", refs, constraints, wiki: "# Walkthrough\n",
+  }, undefined, undefined, h.ctx);
+
+  assert.equal(result.isError, undefined);
+  assert.deepEqual(loadFocusCatalog(cwd).foci.find((focus) => focus.id === "stage-1-bridge-walkthrough")?.refs, refs);
+  assert.equal(readKnowledgeEntry(cwd, "stage-1-bridge-walkthrough", "overview"), "# Walkthrough\n");
+  assert.match(contextText(h), /Focus: Stage-1 bridge walkthrough/);
+});
+
+test("focus_create validates binding before writing a focus or wiki", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const h = createHarness(cwd, "invalid-binding");
+  await start(h);
+  await use(h, "alpha");
+  await assert.rejects(h.tools.get("focus_create").execute("create", {
+    name: "Invalid reference", refs: ["x".repeat(2_001)], wiki: "# Should not exist\n",
+  }, undefined, undefined, h.ctx), /invalid focus path/);
+
+  assert.equal(loadFocusCatalog(cwd).foci.length, 2);
+  assert.match(contextText(h), /Focus: Alpha/);
+});
+
+test("focus_create rejects blank names and wiki content before catalog mutation", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const h = createHarness(cwd, "blank-wiki");
+  await start(h);
+  const tool = h.tools.get("focus_create");
+  for (const input of [{ name: "", wiki: "# Hello" }, { name: "Empty wiki", wiki: "  " }]) {
+    await assert.rejects(tool.execute("create", input, undefined, undefined, h.ctx), /name|wiki/i);
+  }
+  assert.equal(loadFocusCatalog(cwd).foci.length, 2);
+  assert.equal(contextText(h), "");
 });
 
 test("focus input transforms without the legacy sendUserMessage capability", async (t) => {

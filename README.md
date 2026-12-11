@@ -40,7 +40,12 @@ Focus definitions and resources are isolated to the project root found from Pi's
                 └── state/
 ```
 
-Directory enumeration is the catalog. `.catalog-v1.yaml` marks a completed v0.1 migration; it never stores an active or last selection. Focus and subfocus definition revisions are captured in immutable `pi-focus:binding` custom entries in Pi's session JSONL. Pi owns that JSONL; pi-focus maintains no JSON state.
+Directory enumeration is the catalog. `.catalog-v1.yaml` marks a completed v0.1 migration; it never stores an active or last selection. Focus and subfocus definition revisions are captured in immutable `pi-focus:binding` custom entries in Pi's session JSONL.
+
+Project-owned focus metadata and new pi-focus runtime data use YAML/Markdown.
+Pi-owned session JSONL and native configuration formats are unchanged.
+Legacy artifacts and user-owned `state/` contents are preserved, not
+converted or destructively cleaned up.
 
 Retiring a focus removes its descriptor but preserves its `kb/` and `state/` data. Migration also preserves retired and neighboring KB/state data during the cross-version transition.
 
@@ -48,16 +53,37 @@ Retiring a focus removes its descriptor but preserves its `kb/` and `state/` dat
 
 Each running agent owns its active and last focus snapshots. Catalog edits do not change an existing binding: `/focus use` explicitly captures the latest catalog revision, while `/focus on` restores the previously captured revision.
 
-- Initial startup, `/new`, and process restart start unbound; an interactive user is asked to choose again.
+- Initial startup, `/new`, and process restart start unbound; no focus dialog opens. Use `/focus` or `/skill:infer-focus` to choose.
 - `/resume` and hot `/reload` restore the latest valid binding on the current session branch.
 - `/fork` and `/clone` copy the selected source branch's latest binding, then the new session changes independently.
 - A launcher may request `pi-focus:bind-child` on the child-local extension bus after extension binding and before the first prompt. The request selects catalog IDs, persists a local immutable snapshot, and acknowledges success or failure synchronously. It never inherits or changes the parent's binding, activates a loadout, or steers the child. `pi-subagents` exposes this as `Agent.focus`; omitted selectors retain the unbound behavior.
 
 ## Commands
 
-- `/focus` — view, switch, or create a focus
-- `/focus <query>` — choose an exact/related focus or create one
-- `/focus new|on|use|edit|delete|kb|expand|narrow|off|status|help`
+- `/focus` — view, switch, or start creating a focus
+- `/focus <query>` — choose an exact/related focus or start a new one
+  (a new focus opens the form with the query as its description)
+- `/focus new [description]` — in the TUI, open a form with Name and
+  Description (the argument prefills Description). Escape or a blank field
+  sends nothing and writes nothing. After submit, the agent asks the
+  remaining outcome, boundary, completion, and constraint questions in one
+  `ask_user_question` call (when available), then creates the focus and
+  `kb/overview.md`. In RPC and headless hosts, the argument goes to the
+  agent as a hint. A failed hand-off warns and keeps the current focus.
+- `/skill:infer-focus` — on request only, suggest an existing focus that
+  fits the project and conversation, or `/focus on`. It never binds or
+  creates a focus; confirm with `/focus use <id>` or `/focus on`. It stops
+  when nothing fits.
+- `/focus rename [new name]` — rename the active focus or subfocus display
+  name without changing IDs, paths, KB, or state. With no name, open an
+  editor prefilled with the current name; cancel or blank input changes
+  nothing. Headless hosts require an explicit name. Stale captured
+  revisions are rejected; only the calling session refreshes its binding.
+- `/focus drop` — leave the active subfocus for its captured parent
+  snapshot, or unbind a top-level focus while retaining it for `/focus on`.
+  No active focus is harmless. Works headlessly and never deletes data.
+  The resulting binding is restored on `/resume`.
+- `/focus on|use|edit|delete|kb|expand|narrow|off|status|help`
 - `/focus-compact` — schedule background compaction and return immediately
 - `/focus-compact-model [provider:model|off]` — show or set the session-local summary model override
 - `/focus-compact-history` — show background compactions from the active session branch
@@ -82,7 +108,7 @@ Only one extension may own generic compaction hooks during rollout. Disable comp
 
 ## Guard-only tool policy
 
-A bound focus or subfocus may declare allowed tool names. `pi-focus` guards each tool call: undeclared, unregistered, and inactive declared tools are blocked. A missing declaration adds no restriction; an explicit empty declaration permits none. When both focus and subfocus declare tools, the effective declaration is their intersection.
+A bound focus or subfocus may declare allowed tool names. `pi-focus` guards each tool call: undeclared, unregistered, and inactive declared tools are blocked. A missing declaration adds no restriction; an explicit empty declaration blocks ordinary tools. `focus_create` and `ask_user_question` remain available for focus creation when active in the host. When both focus and subfocus declare tools, the effective declaration is their intersection.
 
 `pi-focus` never calls `setActiveTools`. It neither enables nor disables host tools, and it does not restore tool sets. The declaration is only a guard over tools already active in the host.
 

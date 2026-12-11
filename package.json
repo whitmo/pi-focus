@@ -16,6 +16,7 @@
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
     "@juicesharp/rpiv-ask-user-question": "*",
     "pi-loadout": "*",
     "typebox": "*"
@@ -37,7 +38,7 @@
   },
   "pi": {
     "extensions": ["./extensions/index.ts", "./extensions/compact.ts"],
-    "skills": ["./skills/focus"]
+    "skills": ["./skills/focus", "./skills/creating-focus", "./skills/infer-focus"]
   },
   "dependencies": {
     "yaml": "^2.9.1"

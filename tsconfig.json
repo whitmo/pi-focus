@@ -9,5 +9,5 @@
     "strict": true,
     "target": "ES2022"
   },
-  "include": ["extensions/compact.ts"]
+  "include": ["extensions/compact.ts", "extensions/focus-form.ts"]
 }
