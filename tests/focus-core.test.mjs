@@ -7,6 +7,9 @@ import {
   createEmptyCatalog,
   createFocus,
   createSubfocus,
+  createSessionFocus,
+  selectSessionPath,
+  promoteSessionFocus,
   findFocusPath,
   findMatchingFoci,
   normalizeFocusCatalog,
@@ -21,6 +24,35 @@ const NOW = "2026-09-02T00:00:00.000Z";
 const LATER = "2026-09-02T00:00:01.000Z";
 const LATEST = "2026-09-02T00:00:02.000Z";
 const LAST = "2026-09-02T00:00:03.000Z";
+
+test("session focus creation and selection stay private, with an optional captured project parent", () => {
+  const project = createFocus(createEmptyCatalog(), { name: "Project" }, NOW);
+  const parent = findFocusPath(project.catalog, project.focus.id);
+  const empty = { agentSessionId: "session-a", capturedAt: NOW, active: null, last: null };
+  const unparented = createSessionFocus(empty, { name: "Explore", scope: "private", notes: ["note"] }, null, NOW);
+  assert.equal(unparented.path.focus.session, true);
+  assert.equal(unparented.binding.sessionFoci.length, 1);
+  assert.equal(selectSessionPath(unparented.binding, unparented.path.focus.id).focus.name, "Explore");
+  const child = createSessionFocus({ ...unparented.binding, active: parent }, { name: "Slice" }, parent, NOW);
+  assert.equal(child.path.focus.id, project.focus.id);
+  assert.equal(child.path.subfocus.session, true);
+  assert.equal(selectSessionPath(child.binding, child.path.subfocus.id).focus.id, project.focus.id);
+  assert.equal(project.catalog.foci[0].subfocuses.length, 0);
+  assert.throws(() => createSessionFocus(empty, { name: "bad" }, parent, NOW), /parent/i);
+  assert.throws(() => createSessionFocus(empty, { name: "bad", notes: ["x".repeat(2001)] }), /invalid/i);
+});
+
+test("promotion preserves scope and reuses only equivalent records in the same parent", () => {
+  const empty = { agentSessionId: "session-a", capturedAt: NOW, active: null, last: null };
+  const { binding, path } = createSessionFocus(empty, { name: "Explore", scope: "specific", notes: ["keep"] }, null, NOW);
+  const result = promoteSessionFocus(createEmptyCatalog(), binding.sessionFoci[0], null);
+  assert.equal(result.focus.scope, "specific");
+  assert.deepEqual(result.focus.notes, ["keep"]);
+  assert.equal(promoteSessionFocus(result.catalog, binding.sessionFoci[0], null).focus.id, result.focus.id);
+  const other = createFocus(result.catalog, { name: "Explore", scope: "different" }, NOW);
+  assert.equal(promoteSessionFocus(other.catalog, binding.sessionFoci[0], null).focus.id, result.focus.id);
+  assert.equal(path.focus.session, true);
+});
 
 test("keeps exact matches and caps related matches at five in stored order", () => {
   const foci = [

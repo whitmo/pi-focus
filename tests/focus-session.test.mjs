@@ -44,14 +44,16 @@ function subfocus(parentId = focus.id) {
   return { ...focus, kind: "subfocus", id: "subfocus-a", parentId, name: "Subfocus A" };
 }
 
-test("exports only the standalone session-binding API", () => {
+test("exports session-binding and human-lock operations", () => {
   assert.deepEqual(Object.keys(focusSession).sort(), [
     "FOCUS_BINDING_CUSTOM_TYPE",
+    "canAgentSelect",
     "createForkedFocusBinding",
     "createLocalFocusBinding",
     "focusBindingIds",
     "normalizeFocusPathSnapshot",
     "restoreFocusBinding",
+    "setHumanFocusLock",
   ]);
   assert.equal(FOCUS_BINDING_CUSTOM_TYPE, "pi-focus:binding");
 });
@@ -94,6 +96,37 @@ test("creates local and fork bindings without parent-transfer sources", () => {
   assert.equal(forked.active.focus.id, "focus-a");
   assert.equal(Object.isFrozen(forked.last.focus), true);
   assert.equal(focusBindingIds({ ...binding, source: "parent-inherited" }), null);
+});
+
+test("private records survive restore and fork as bounded immutable snapshots", () => {
+  const privateFocus = { ...focus, id: "session-one", session: true };
+  const local = createLocalFocusBinding({ ...binding, sessionFoci: [privateFocus], active: { focus: privateFocus, subfocus: null } });
+  assert.equal(local.sessionFoci.length, 1);
+  assert.equal(Object.isFrozen(local.sessionFoci[0]), true);
+  const fork = createForkedFocusBinding("child", { entryId: "entry-one", binding: local });
+  assert.equal(fork.sessionFoci[0].id, "session-one");
+  assert.notEqual(fork.sessionFoci, local.sessionFoci);
+  assert.equal(restoreFocusBinding([entry("one", local)]).binding.active.focus.id, "session-one");
+  assert.deepEqual(createLocalFocusBinding(binding).sessionFoci, []);
+  const many = Array.from({ length: 32 }, (_, i) => ({ ...privateFocus, id: `s-${i}`, notes: ["é".repeat(450)] }));
+  assert.throws(() => createLocalFocusBinding({ ...binding, sessionFoci: many }), /large/i);
+  assert.throws(() => createLocalFocusBinding({ ...binding, sessionFoci: Array(33).fill(privateFocus) }), /invalid|large/i);
+  assert.equal(restoreFocusBinding([entry("one", { ...local, sessionFoci: many })]), null);
+  assert.throws(() => createForkedFocusBinding("child", { entryId: "one", binding: { ...local, sessionFoci: many } }), /large/i);
+  assert.equal(restoreFocusBinding([entry("one", { ...local, sessionFoci: Array(33).fill(privateFocus) })]), null);
+  assert.throws(() => createForkedFocusBinding("child", { entryId: "one", binding: { ...local, sessionFoci: Array(33).fill(privateFocus) } }), /invalid|large/i);
+});
+
+test("human locks limit only agent selection and copy on fork", () => {
+  const project = focusSession.setHumanFocusLock(binding, { kind: "project", focusId: "focus-a" });
+  assert.equal(focusSession.canAgentSelect(project, { focus, subfocus: subfocus() }), true);
+  assert.equal(focusSession.canAgentSelect(project, { focus: { ...focus, id: "other" }, subfocus: null }), false);
+  const exact = focusSession.setHumanFocusLock({ ...binding, active: { focus, subfocus: subfocus() } }, { kind: "exact", focusId: "focus-a", subfocusId: "subfocus-a" });
+  assert.equal(focusSession.canAgentSelect(exact, { focus, subfocus: null }), false);
+  assert.equal(focusSession.canAgentSelect(exact, exact.active), true);
+  const fork = createForkedFocusBinding("child", { entryId: "one", binding: exact });
+  assert.deepEqual(fork.hardLock, exact.hardLock);
+  assert.equal(createLocalFocusBinding({ ...exact, hardLock: null }).hardLock, null);
 });
 
 test("validates bounded immutable focus paths", () => {
