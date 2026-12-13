@@ -67,6 +67,31 @@ test("promotion keeps a private child's captured parent and rejects retirement o
   assert.throws(() => promoteSessionRecord(cwd, privateChild), /Unknown focus/i);
 });
 
+test("promotion repairs marker after a complete descriptor publishes and retry reuses it", (t) => {
+  const cwd = project();
+  t.after(() => cleanup(cwd));
+  mkdirSync(join(cwd, ".agents", "focus"));
+  writeFileSync(join(cwd, ".agents", "focus", "state.json"), JSON.stringify({ foci: [] }));
+  loadFocusCatalog(cwd);
+  const record = createSessionFocus({ agentSessionId: "session", capturedAt: NOW, active: null, last: null },
+    { name: "Promote once" }, null, NOW).binding.sessionFoci[0];
+  const originalRename = fs.renameSync;
+  let failed = false;
+  fs.renameSync = (...args) => {
+    if (!failed && args[1].endsWith(".catalog-v1.yaml")) {
+      failed = true;
+      throw new Error("marker write failed");
+    }
+    return originalRename(...args);
+  };
+  syncBuiltinESMExports();
+  try { assert.throws(() => promoteSessionRecord(cwd, record), /complete record.*published/i); }
+  finally { fs.renameSync = originalRename; syncBuiltinESMExports(); }
+  assert.equal(failed, true);
+  assert.equal(loadFocusCatalog(cwd).foci.filter((item) => item.name === "Promote once").length, 1);
+  assert.equal(promoteSessionRecord(cwd, record).reused, true);
+});
+
 function legacyState(overrides = {}) {
   return JSON.stringify({
     activeFocusId: "ignored",

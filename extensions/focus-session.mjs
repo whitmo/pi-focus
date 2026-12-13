@@ -177,7 +177,8 @@ export function canAgentSelect(binding, target) {
   const lock = normalizeBinding(binding).hardLock;
   if (!lock) return true;
   if (!target || target.focus?.id !== lock.focusId || target.focus?.session) return false;
-  return lock.kind === "project" || target.subfocus?.id === lock.subfocusId;
+  return lock.kind === "project" || (target.subfocus?.id === lock.subfocusId &&
+    Boolean(target.subfocus?.session) === Boolean(normalizeBinding(binding).active?.subfocus?.session));
 }
 
 export function setHumanFocusLock(binding, scope) {

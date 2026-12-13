@@ -78,19 +78,34 @@ export function updateFocusCatalog(cwd, update) {
 
 export function promoteSessionRecord(cwd, record) {
   const expectedParent = record.kind === "subfocus" ? record.projectParent?.focus : null;
+  // Refuse to repair pre-existing marker corruption as if it were caused by
+  // this attempt. Parent/candidate are rechecked inside updateFocusCatalog.
+  loadFocusCatalog(cwd);
   try {
     return updateFocusCatalog(cwd, (catalog) => promoteSessionFocus(catalog, record, expectedParent));
   } catch (error) {
     // A descriptor may have been atomically published before a later marker
     // update failed. Report its durable ID, but never bind on partial success.
+    let publishedId = null;
     try {
-      const candidate = promoteSessionFocus(loadFocusCatalog(cwd), record, expectedParent);
-      if (candidate.reused) {
-        throw new Error(`focus: complete record ${candidate.subfocus?.id ?? candidate.focus.id} published; binding unchanged; retry promotion (${error.message})`);
-      }
-    } catch (readError) {
-      if (readError.message.includes("published; binding unchanged")) throw readError;
-    }
+      publishedId = withCatalogLock(cwd, (root) => {
+        const catalog = loadCatalogFromDescriptors(root);
+        const markerPath = join(root, ".catalog-v1.yaml");
+        if (pathExists(markerPath)) {
+          const marker = validateMigrationMarker(markerPath, catalog, true);
+          if (marker.record_count !== descriptorRecordCount(catalog)) {
+            // The only recoverable mismatch is the one new descriptor from
+            // this promotion; never repair an arbitrary corrupt marker.
+            if (marker.record_count !== descriptorRecordCount(catalog) - 1) return null;
+          }
+        }
+        const candidate = promoteSessionFocus(catalog, record, expectedParent);
+        if (!candidate.reused) return null;
+        if (pathExists(markerPath)) refreshMigrationMarker(root, catalog);
+        return candidate.subfocus?.id ?? candidate.focus.id;
+      });
+    } catch { /* Preserve the original persistence error. */ }
+    if (publishedId) throw new Error(`focus: complete record ${publishedId} published; binding unchanged; retry promotion (${error.message})`);
     throw error;
   }
 }
@@ -603,7 +618,7 @@ function decodeActivation(value) {
   };
 }
 
-function validateMigrationMarker(path, catalog) {
+function validateMigrationMarker(path, catalog, allowCountMismatch = false) {
   const marker = parseYamlFile(path, "migration marker");
   if (!isRecord(marker) || marker.version !== 1) {
     throw new Error("focus: invalid catalog migration marker");
@@ -611,12 +626,13 @@ function validateMigrationMarker(path, catalog) {
   if (typeof marker.source_sha256 !== "string" || !/^[a-f0-9]{64}$/.test(marker.source_sha256)) {
     throw new Error("focus: invalid catalog migration marker source SHA-256");
   }
-  if (!Number.isInteger(marker.record_count) || marker.record_count !== descriptorRecordCount(catalog)) {
+  if (!Number.isInteger(marker.record_count) || (!allowCountMismatch && marker.record_count !== descriptorRecordCount(catalog))) {
     throw new Error("focus: invalid catalog migration marker record count");
   }
   if (!validIsoTimestamp(marker.completed_at)) {
     throw new Error("focus: invalid catalog migration marker completion timestamp");
   }
+  return marker;
 }
 
 function descriptorRecordCount(catalog) {

@@ -12,8 +12,10 @@ type FocusPath = {
   subfocus: { id: string; name: string; createdAt: string; revision: number; activation?: FocusActivation } | null;
 };
 
+type SessionRecord = { id: string; kind: "focus" | "subfocus"; projectParent?: FocusPath };
+
 type FocusBindingV1 = {
-  sessionFoci?: any[];
+  sessionFoci?: SessionRecord[];
   hardLock?: { kind: "project" | "exact"; focusId: string; subfocusId?: string } | null;
   version: 1;
   agentSessionId: string;
@@ -425,7 +427,18 @@ export default function focusExtension(pi: ExtensionAPI): void {
     details: {}, isError: true,
   });
 
-  const announceAndBind = (ctx: CommandContext, reason: string, target: FocusPath, operation: () => FocusBindingV1) => {
+  const restorePriorBinding = (ctx: CommandContext, before: FocusBindingV1 | undefined): boolean => {
+    current = restoreFocusBinding(ctx.sessionManager.getBranch());
+    if (JSON.stringify(current?.binding.active) !== JSON.stringify(before?.active) && before) {
+      try { pi.appendEntry(FOCUS_BINDING_CUSTOM_TYPE, createLocalFocusBinding(before)); } catch {}
+      current = restoreFocusBinding(ctx.sessionManager.getBranch());
+    }
+    updateFocusStatus(ctx, current?.binding.active ?? null);
+    return JSON.stringify(current?.binding.active) === JSON.stringify(before?.active);
+  };
+
+  const announceAndBind = (ctx: CommandContext, reason: string, target: FocusPath,
+    operation: () => FocusBindingV1 | { binding: FocusBindingV1; publishedId: string }, promotion = false) => {
     if (typeof reason !== "string" || !reason.trim()) throw new Error("reason is required");
     if (ctx.hasUI === false || !["tui", "rpc"].includes(ctx.mode ?? "")) throw new Error("visible synchronous announcement unavailable in this host");
     if (!canAgentSelect(current?.binding ?? createLocalFocusBinding({ agentSessionId: ctx.sessionManager.getSessionId(), capturedAt: new Date().toISOString(), active: null, last: null }), target)) {
@@ -434,17 +447,16 @@ export default function focusExtension(pi: ExtensionAPI): void {
     const oldBinding = current?.binding;
     const oldPath = oldBinding?.active ?? null;
     const announce = { reason: reason.trim(), old: oldPath ? { focusId: oldPath.focus.id, subfocusId: oldPath.subfocus?.id ?? null } : null,
-      next: { focusId: target.focus.id, subfocusId: target.subfocus?.id ?? null } };
-    ctx.ui.notify(`focus: ${oldPath?.subfocus?.name ?? oldPath?.focus.name ?? "off"} → ${target.subfocus?.name ?? target.focus.name}; ${announce.reason}`, "info");
+      next: { focusId: target.focus.id, subfocusId: target.subfocus?.id ?? null }, ...(promotion ? { promotion: true } : {}) };
+    ctx.ui.notify(`focus: ${oldPath?.subfocus?.name ?? oldPath?.focus.name ?? "off"} → ${target.subfocus?.name ?? target.focus.name}${promotion ? " (project)" : ""}; ${announce.reason}`, "info");
     pi.appendEntry(FOCUS_ANNOUNCEMENT_TYPE, announce);
-    const result = appendAndReconcile(ctx, operation());
+    const output = operation();
+    const binding = "binding" in output ? output.binding : output;
+    const publishedId = "binding" in output ? output.publishedId : null;
+    const result = appendAndReconcile(ctx, binding);
     if (!result.ok) {
-      if (oldBinding && JSON.stringify(current?.binding.active) !== JSON.stringify(oldPath)) {
-        try { pi.appendEntry(FOCUS_BINDING_CUSTOM_TYPE, createLocalFocusBinding(oldBinding)); } catch {}
-        current = restoreFocusBinding(ctx.sessionManager.getBranch());
-        updateFocusStatus(ctx, current?.binding.active ?? null);
-      }
-      throw new Error(result.error);
+      const restored = restorePriorBinding(ctx, oldBinding);
+      throw new Error(`${publishedId ? `complete record ${publishedId} published; ` : ""}${restored ? "binding unchanged" : "binding may have changed; inspect /focus status and recover with /focus use"}: ${result.error}`);
     }
   };
 
@@ -484,8 +496,7 @@ export default function focusExtension(pi: ExtensionAPI): void {
     async execute(_id, params, _signal, _update, ctx) {
       try {
         if (!registeredTools().includes("focus_session_promote") || !activeTools().includes("focus_session_promote")) throw new Error("focus tool is not registered and active");
-        if (!current || typeof params.reason !== "string" || !params.reason.trim()) throw new Error("reason is required");
-        if (!ctx.hasUI || !["tui", "rpc"].includes(ctx.mode ?? "")) throw new Error("visible synchronous announcement unavailable in this host");
+        if (!current) throw new Error("no session binding");
         const record = current.binding.sessionFoci?.find((item) => item.id === params.sessionFocusId);
         if (!record) throw new Error("unknown session focus");
         // Validate the parent and candidate before announcing; the store checks
@@ -494,25 +505,16 @@ export default function focusExtension(pi: ExtensionAPI): void {
         const target = record.kind === "subfocus"
           ? findFocusPath(candidate.catalog, candidate.focus.id, candidate.subfocus.id)
           : findFocusPath(candidate.catalog, candidate.focus.id);
-        if (!canAgentSelect(current.binding, target)) throw new Error("human hard lock prevents promotion");
-        const oldBinding = current.binding;
-        const oldPath = oldBinding.active;
-        ctx.ui.notify(`focus: ${oldPath?.subfocus?.name ?? oldPath?.focus.name ?? "off"} → ${target.subfocus?.name ?? target.focus.name} (project); ${params.reason.trim()}`, "info");
-        pi.appendEntry(FOCUS_ANNOUNCEMENT_TYPE, { reason: params.reason.trim(), old: oldPath ? { focusId: oldPath.focus.id, subfocusId: oldPath.subfocus?.id ?? null } : null,
-          next: { focusId: target.focus.id, subfocusId: target.subfocus?.id ?? null }, promotion: true });
-        const published = promoteSessionRecord(ctx.cwd, record);
-        const path = findFocusPath(published.catalog, published.focus.id, published.subfocus?.id ?? null);
-        const next = createLocalFocusBinding({ ...current.binding, capturedAt: new Date().toISOString(), active: path, last: path });
-        const bound = appendAndReconcile(ctx, next);
-        if (!bound.ok) {
-          if (JSON.stringify(current?.binding.active) !== JSON.stringify(oldPath)) {
-            try { pi.appendEntry(FOCUS_BINDING_CUSTOM_TYPE, createLocalFocusBinding(oldBinding)); } catch {}
-            current = restoreFocusBinding(ctx.sessionManager.getBranch());
-            updateFocusStatus(ctx, current?.binding.active ?? null);
+        announceAndBind(ctx, params.reason, target, () => {
+          const published = promoteSessionRecord(ctx.cwd, record);
+          const path = findFocusPath(published.catalog, published.focus.id, published.subfocus?.id ?? null);
+          const publishedId = published.subfocus?.id ?? published.focus.id;
+          if (path.focus.id !== target.focus.id || path.subfocus?.id !== target.subfocus?.id) {
+            throw new Error(`complete record ${publishedId} published but target changed; binding unchanged; retry promotion`);
           }
-          throw new Error(`complete record ${published.subfocus?.id ?? published.focus.id} published; binding unchanged: ${bound.error}`);
-        }
-        return { content: [{ type: "text", text: `focus: promoted ${path.subfocus?.name ?? path.focus.name}` }], details: { focusId: path.focus.id, subfocusId: path.subfocus?.id ?? null } };
+          return { binding: createLocalFocusBinding({ ...current!.binding, capturedAt: new Date().toISOString(), active: path, last: path }), publishedId };
+        }, true);
+        return { content: [{ type: "text", text: `focus: promoted ${target.subfocus?.name ?? target.focus.name}` }], details: { focusId: target.focus.id, subfocusId: target.subfocus?.id ?? null } };
       } catch (error) { return agentError(error); }
     },
   });
@@ -824,6 +826,8 @@ async function handleDelete(ctx: CommandContext, active: FocusPath | null, appen
       capturedAt: new Date().toISOString(),
       active: null,
       last: null,
+      sessionFoci: restoreFocusBinding(ctx.sessionManager.getBranch())?.binding.sessionFoci,
+      hardLock: null,
     }));
   }
   updateFocusStatus(ctx, active?.focus.id === focus.id ? null : active);
@@ -927,12 +931,12 @@ function handleStatus(ctx: CommandContext, active: FocusPath | null, capabilitie
   ctx.ui.notify(buildFocusContext(active, focusPaths(ctx.cwd, active), capabilities), "info");
 }
 
-function focusPaths(cwd: string, active: FocusPath): { focus: Record<string, string>; subfocus?: Record<string, string> } {
+function focusPaths(cwd: string, active: FocusPath): { focus?: Record<string, string>; subfocus?: Record<string, string> } {
   const paths = (container: string) => ({ container, kb: join(container, "kb"), state: join(container, "state") });
   return {
     ...(active.focus.session ? {} : { focus: paths(focusDirectory(cwd, active.focus.id)) }),
     ...(active.subfocus && !active.subfocus.session ? { subfocus: paths(subfocusDirectory(cwd, active.focus.id, active.subfocus.id)) } : {}),
-  } as { focus: Record<string, string>; subfocus?: Record<string, string> };
+  };
 }
 
 function sendFocusMessage(pi: ExtensionAPI, ctx: CommandContext, message: string, expandPromptTemplates = false): void {

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { canAgentSelect, setHumanFocusLock, createLocalFocusBinding } from "../extensions/focus-session.mjs";
 
 import {
   addFocusNote,
@@ -40,6 +41,18 @@ test("session focus creation and selection stay private, with an optional captur
   assert.equal(project.catalog.foci[0].subfocuses.length, 0);
   assert.throws(() => createSessionFocus(empty, { name: "bad" }, parent, NOW), /parent/i);
   assert.throws(() => createSessionFocus(empty, { name: "bad", notes: ["x".repeat(2001)] }), /invalid/i);
+});
+
+test("private child IDs cannot masquerade as durable exact-locked subfoci", () => {
+  const parent = createFocus(createEmptyCatalog(), { name: "Project" }, NOW);
+  const withChild = createSubfocus(parent.catalog, parent.focus.id, { name: "session-slice" }, NOW);
+  const lockedPath = findFocusPath(withChild.catalog, parent.focus.id, withChild.subfocus.id);
+  const selectedParent = findFocusPath(withChild.catalog, parent.focus.id);
+  const binding = createLocalFocusBinding({ agentSessionId: "session", capturedAt: NOW, active: lockedPath, last: lockedPath });
+  const locked = setHumanFocusLock(binding, { kind: "exact", focusId: parent.focus.id, subfocusId: withChild.subfocus.id });
+  const created = createSessionFocus({ ...locked, active: selectedParent }, { name: "Slice" }, selectedParent, NOW);
+  assert.equal(canAgentSelect(locked, created.path), false);
+  assert.equal(canAgentSelect(locked, lockedPath), true);
 });
 
 test("promotion preserves scope and reuses only equivalent records in the same parent", () => {
