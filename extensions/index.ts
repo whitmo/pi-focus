@@ -486,7 +486,8 @@ export default function focusExtension(pi: ExtensionAPI): void {
   });
   agentTool("focus_project_select", Type.Object({ focusId: Type.String(), subfocusId: Type.Optional(Type.String()), ...reasonSchema }), (params, ctx) => {
     const path = findFocusPath(loadFocusCatalog(ctx.cwd), params.focusId, params.subfocusId ?? null);
-    return { path, commit: () => createLocalFocusBinding({ ...current!.binding, capturedAt: new Date().toISOString(), active: path, last: path }) };
+    const source = current?.binding ?? createLocalFocusBinding({ agentSessionId: ctx.sessionManager.getSessionId(), capturedAt: new Date().toISOString(), active: null, last: null });
+    return { path, commit: () => createLocalFocusBinding({ ...source, capturedAt: new Date().toISOString(), active: path, last: path }) };
   });
 
   pi.registerTool({

@@ -248,6 +248,18 @@ test("agent operations announce before mutation; headless and failed announcemen
   assert.equal(restoreFocusBinding(headless.sessionManager.getBranch()).binding.active, null);
 });
 
+test("agent selects a project when a resumed session has no binding", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const h = createHarness(cwd, "unbound-resume", { hasUI: true, registeredFocusTools: true, activeTools: ["focus_project_select"] });
+  await start(h, "resume");
+  assert.equal(h.sessionManager.getBranch().length, 0);
+  const selected = await h.tools.get("focus_project_select").execute("call", { focusId: "alpha", reason: "match task" }, null, null, h.ctx);
+  assert.equal(selected.isError, undefined);
+  assert.equal(h.timeline[0].kind, "notify");
+  assert.equal(restoreFocusBinding(h.sessionManager.getBranch()).binding.active.focus.id, "alpha");
+});
+
 test("a failed compensation reports the persisted binding, not unchanged state", async (t) => {
   const { cwd } = createCatalog();
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
