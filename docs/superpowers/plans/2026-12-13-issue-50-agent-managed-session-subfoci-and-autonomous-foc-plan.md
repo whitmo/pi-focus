@@ -28,7 +28,8 @@ this approved spec. `extensions/index.ts`, `extensions/focus-session.mjs`,
 - Fresh sessions remain quietly unbound. Resume restores the current branch;
   fork copies a private snapshot, not shared mutable state.
 - A nonempty reason appears visibly **before** each agent mutation and remains
-  in session history. No visible announcement means no mutation.
+  in session history. TUI/RPC `ctx.ui.notify` must return before mutation;
+  print/JSON hosts without a synchronous visible channel fail closed.
 - Only humans set, replace, or clear hard locks. A project lock permits only
   project-local subfocus switches. An exact subfocus lock prevents all agent
   switches outside that exact path.
@@ -40,8 +41,9 @@ this approved spec. `extensions/index.ts`, `extensions/focus-session.mjs`,
   completes. If binding persistence fails after publication, leave the
   complete shared record available for reuse, retain the prior binding, and
   report the partial success without claiming a completed promotion.
-- The implementation stage only adds a plan. The executor uses
-  `executing-plans` inline and tests each production-behavior change first.
+- Planning adds only this plan; implementation starts after a fresh review.
+  The executor uses `executing-plans` inline and tests each production-
+  behavior change first.
 
 ## Review Focus
 
@@ -49,8 +51,8 @@ this approved spec. `extensions/index.ts`, `extensions/focus-session.mjs`,
   genuinely equivalent record, not merge unrelated work by name (Task 4).
 - A project parent retired between session creation and promotion: the
   operation must fail without writing a subfocus elsewhere (Task 4).
-- A tool guard that excludes focus tools: agent focus operations must remain
-  reachable but must not bypass host tool availability (Task 3).
+- A tool guard that excludes focus tools: bypass focus declarations, never
+  host registration or activation; an unavailable tool is blocked (Task 3).
 - An announcement succeeds but the binding append fails: the prior binding
   stays active and history retains the attempted reason (Task 3).
 - A fork from a locked, private session: the fork must inherit a copy of the
@@ -104,20 +106,24 @@ now = new Date().toISOString())` returning `{ binding, path }` and
 `selectSessionPath(binding, sessionId)` returning a validated path. Private
 records live in `binding.sessionFoci`; each carries `kind`, identity, fields,
 and an optional catalog `parentId`. Extend version 1 with optional fields and
-normalize absent fields to empty values. Update `createLocalFocusBinding` to
-carry these fields through every append. Session IDs must not collide with
-catalog IDs within a path.
+normalize absent fields to empty values. Cap private records at 32 and their
+serialized UTF-8 YAML at 32,000 bytes; reject oversized creation, restore,
+and fork without truncation. Update `createLocalFocusBinding` to carry these
+fields through every append. Session IDs must not collide with catalog IDs
+within a path.
 
 - [ ] **Step 1: Write failing tests.** `private session focus stays outside
   catalog`, `unparented focus and parented subfocus validate`, `invalid private
-  path and oversized notes reject`, `legacy v1 restores unchanged`. Assert
-  `restoreFocusBinding` returns private records and normalized, immutable
-  paths; assert catalog data is unchanged.
+  path and oversized notes reject`, `33rd record and 32,001-byte private
+  snapshot reject on create, restore, and fork`, `legacy v1 restores unchanged`.
+  Assert `restoreFocusBinding` returns private records and normalized,
+  immutable paths; assert catalog data is unchanged.
 - [ ] **Step 2: Run** `node --test tests/focus-session.test.mjs tests/focus-core.test.mjs`.
   **Expected:** the new tests fail on the missing private-record interface.
 - [ ] **Step 3: Implement** the signatures above and validation in
   `focus-session.mjs`/`focus-core.mjs`. Use session-scoped generated IDs,
-  existing snapshot field limits, and the existing catalog normalization.
+  the new aggregate limits plus existing per-field limits, and the existing
+  catalog normalization.
   Reject a parent that is not a selected durable project focus. An
   unparented private focus has no catalog parent and no project paths.
 - [ ] **Step 4: Run** the same command. **Expected:** all tests pass.
@@ -163,18 +169,23 @@ constraints, notes, optional `parentFocusId`, required reason),
 `focus_project_select` (project focus ID, optional subfocus ID, required
 reason). Each `execute` returns a tool result with `isError` on rejection.
 The extension owns one `announceAndBind(ctx, reason, oldPath, target,
-operation)` boundary. `operation` does not mutate the catalog. Announce with
-`ctx.ui.notify` before `pi.appendEntry`; fail closed if `hasUI` is false or
-notify throws. Append an announcement custom entry with reason and old/new
-IDs before the binding entry; require branch reconciliation and preserve the
-prior binding on append failure. Keep the host's active-tool policy intact.
+operation)` boundary. `operation` does not mutate the catalog. In TUI/RPC,
+call `ctx.ui.notify` and require it to return before any binding or catalog
+mutation. In print/JSON mode (`ctx.hasUI === false`), reject the action:
+queued Pi messages do not prove prior visibility. Append an announcement
+custom entry with reason and old/new IDs before the binding entry; require
+branch reconciliation and preserve the prior binding on append failure.
+Focus tools bypass focus declarations only: verify the tool remains
+host-registered and active before allowing it.
 
 - [ ] **Step 1: Write failing tests.** `agent selection announces before
-  binding`, `create and select announces before private record`, `empty reason
-  and unavailable UI leave binding untouched`, `failed append leaves old
-  binding and records reason when possible`, `project/exact lock blocks
+  binding`, `create and select announces before private record`, `print/JSON
+  agent action fails closed without changing binding`, `empty reason and
+  throwing notify leave binding untouched`, `failed append leaves old binding
+  and records reason when possible`, `project/exact lock blocks
   operation`, `guard permits focus management but not unrelated tools`,
-  `private path context never exposes catalog KB path`.
+  `private path context never exposes catalog KB path`, `inactive focus
+  tool is blocked despite focus declaration bypass`.
 - [ ] **Step 2: Run** `node --test tests/focus-extension.test.mjs tests/focus-runtime.test.mjs`.
   **Expected:** the new agent-tool cases fail.
 - [ ] **Step 3: Implement** the three tools, announcement ordering, and
@@ -206,14 +217,18 @@ reports the complete record ID for a safe retry; retry reuses that record.
   `same name different scope does not merge`, `retired or stale parent rejects
   promotion`, `descriptor write failure leaves no partial record or binding`,
   `binding failure after complete publish retains private binding and retry
-  reuses record`, `promotion announcement precedes catalog write`.
+  reuses record`, `post-descriptor catalog failure re-reads the published
+  record and retry reuses it`, `promotion announcement precedes catalog write`.
 - [ ] **Step 2: Run** `node --test tests/focus-core.test.mjs tests/focus-store.test.mjs tests/focus-extension.test.mjs`.
   **Expected:** new promotion cases fail.
 - [ ] **Step 3: Implement** candidate matching and promotion through
-  `updateFocusCatalog`. Check the parent inside the catalog lock. Do not
-  write a starter wiki as a separate post-publication step. Keep the
-  private source in history so the user can correct or retire its promoted
-  catalog record with existing commands.
+  `updateFocusCatalog`. Check the parent inside the catalog lock. If a
+  post-descriptor step fails, re-read under the lock: return the complete
+  published ID as partial success without rebinding, then reuse it on retry;
+  never claim an incomplete descriptor was promoted. Do not write a starter
+  wiki as a separate post-publication step. Keep the private source in
+  history so the user can correct or retire its promoted catalog record
+  with existing commands.
 - [ ] **Step 4: Run** the same command. **Expected:** all tests pass.
 - [ ] **Step 5: Commit** `feat: promote session focus into complete catalog records`.
 
@@ -243,3 +258,22 @@ Execute task by task in this worktree with `executing-plans`. Watch each new
 behavior test fail before implementing it. Run the full suite once at
 integration and get a fresh whole-branch code review before the implementation
 PR. Do not open a separate planning PR.
+
+## Planning review
+
+- Scope: approved issue #50 spec and this implementation plan against
+  `origin/main` `191d203`, plus relevant extension and test code.
+- Fresh read-only reviewer: `general-purpose` following the Patchmill
+  planning-review brief, model `openai-codex/gpt-6-sol`, high thinking.
+  Four blockers: headless announcement ordering, unbounded session records,
+  ambiguous post-descriptor publication failures, and focus-tool guard
+  bypassing host availability. All accepted and corrected in this plan.
+- Scoped independent confirmation: `general-purpose`, same model, medium
+  thinking; all four corrections verified against the approved spec, no
+  remaining blocker. This is a planning review, not implementation proof.
+- Reviewed body SHA-256 before this record: spec
+  `a26efbe7e625c3b8001d20949ca19ef2f40e8db6b3df8bb8eec0957ca0e71fc3`,
+  plan `c0e2fe90ba7c21a2b0f6891a706d4978ae12e04a75dca61b478ca87b8876e17f`.
+- Outcome: `ready` for implementation. Print/JSON agents cannot switch
+  focus until Pi provides a synchronous visible announcement channel;
+  TUI/RPC agents can do so through `ctx.ui.notify`.
