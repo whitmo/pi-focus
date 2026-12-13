@@ -44,6 +44,9 @@ Directory enumeration is the catalog. `.catalog-v1.yaml` marks a completed v0.1 
 
 Project-owned focus metadata and new pi-focus runtime data use YAML/Markdown.
 Pi-owned session JSONL and native configuration formats are unchanged.
+Agent-created session foci live only in session binding entries, not in
+`.agents/focus/foci/`. Each binding carries up to 32 private records (32 KB
+serialized); resume restores them and fork copies an isolated snapshot.
 Legacy artifacts and user-owned `state/` contents are preserved, not
 converted or destructively cleaned up.
 
@@ -84,6 +87,28 @@ Each running agent owns its active and last focus snapshots. Catalog edits do no
   No active focus is harmless. Works headlessly and never deletes data.
   The resulting binding is restored on `/resume`.
 - `/focus on|use|edit|delete|kb|expand|narrow|off|status|help`
+- `/focus lock project` — human-only: constrain agent changes to this
+  project's focus or its session subfoci
+- `/focus lock exact` — human-only: lock the active subfocus exactly
+- `/focus unlock` — human-only: remove the session hard lock
+
+Agent tools: `focus_session_create` accepts `name`, optional `parentFocusId`
+(selected durable project focus), optional `goals`, `scope`, `constraints`,
+`notes`, and required `reason`; `focus_session_select` accepts
+`sessionFocusId` and `reason`; `focus_project_select` accepts `focusId`,
+optional `subfocusId`, and `reason`; `focus_session_promote` accepts
+`sessionFocusId` and `reason`. Session focus is the default for agent-created
+work; an unparented one is allowed. Promotion reuses equivalent project
+records, retains scope and notes, and binds the published record. A private
+record has no project KB or state directory until promotion.
+
+Every agent change announces old and new focus plus reason visibly before
+writing binding or catalog history. TUI/RPC hosts support synchronous
+announcements; print/JSON hosts reject these agent actions rather than
+switch silently. Human selection without a hard lock is guidance: an agent
+may change it after announcing why. Only humans set, replace, or remove
+hard locks. `/focus new` and its `focus_create` tool continue to create
+human-requested durable foci with a wiki.
 - `/focus-compact` — schedule background compaction and return immediately
 - `/focus-compact-model [provider:model|off]` — show or set the session-local summary model override
 - `/focus-compact-history` — show background compactions from the active session branch
@@ -108,7 +133,7 @@ Only one extension may own generic compaction hooks during rollout. Disable comp
 
 ## Guard-only tool policy
 
-A bound focus or subfocus may declare allowed tool names. `pi-focus` guards each tool call: undeclared, unregistered, and inactive declared tools are blocked. A missing declaration adds no restriction; an explicit empty declaration blocks ordinary tools. `focus_create` and `ask_user_question` remain available for focus creation when active in the host. When both focus and subfocus declare tools, the effective declaration is their intersection.
+A bound focus or subfocus may declare allowed tool names. `pi-focus` guards each tool call: undeclared, unregistered, and inactive declared tools are blocked. A missing declaration adds no restriction; an explicit empty declaration blocks ordinary tools. `focus_create` and `ask_user_question` remain available for focus creation when active in the host. Focus-management tools bypass only the focus declaration, never host registration or activation. When both focus and subfocus declare tools, the effective declaration is their intersection.
 
 `pi-focus` never calls `setActiveTools`. It neither enables nor disables host tools, and it does not restore tool sets. The declaration is only a guard over tools already active in the host.
 

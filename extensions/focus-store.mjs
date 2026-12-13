@@ -8,6 +8,7 @@ import {
   createEmptyCatalog,
   normalizeFocusCatalog,
   normalizeLegacyFocusState,
+  promoteSessionFocus,
 } from "./focus-core.mjs";
 
 const LOCK_RETRIES = 100;
@@ -73,6 +74,25 @@ export function updateFocusCatalog(cwd, update) {
     persistCatalog(root, current, next);
     return result;
   });
+}
+
+export function promoteSessionRecord(cwd, record) {
+  const expectedParent = record.kind === "subfocus" ? record.projectParent?.focus : null;
+  try {
+    return updateFocusCatalog(cwd, (catalog) => promoteSessionFocus(catalog, record, expectedParent));
+  } catch (error) {
+    // A descriptor may have been atomically published before a later marker
+    // update failed. Report its durable ID, but never bind on partial success.
+    try {
+      const candidate = promoteSessionFocus(loadFocusCatalog(cwd), record, expectedParent);
+      if (candidate.reused) {
+        throw new Error(`focus: complete record ${candidate.subfocus?.id ?? candidate.focus.id} published; binding unchanged; retry promotion (${error.message})`);
+      }
+    } catch (readError) {
+      if (readError.message.includes("published; binding unchanged")) throw readError;
+    }
+    throw error;
+  }
 }
 
 export function listKnowledgeEntries(cwd, focusId, subfocusId = null) {

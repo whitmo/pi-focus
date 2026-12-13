@@ -87,14 +87,24 @@ function normalizeBinding(value) {
   const forkedFrom = value.forkedFrom === undefined ? undefined : normalizeForkedFrom(value.forkedFrom);
   if ((value.source === "local") !== (forkedFrom === undefined)) invalidBinding();
 
+  const sessionFoci = normalizePrivateRecords(value.sessionFoci);
+  const active = nullablePath(value.active);
+  const last = nullablePath(value.last);
+  for (const path of [active, last]) {
+    const privateRecord = path?.subfocus?.session ? path.subfocus : path?.focus?.session ? path.focus : null;
+    if (!privateRecord) continue;
+    const source = sessionFoci.find((record) => record.id === privateRecord.id && record.kind === privateRecord.kind);
+    if (!source || (privateRecord.kind === "subfocus" &&
+      (path.focus.id !== source.projectParent.focus.id || path.focus.createdAt !== source.projectParent.focus.createdAt))) invalidBinding();
+  }
   return deepFreeze({
     version: 1,
     agentSessionId: id(value.agentSessionId),
     capturedAt: requiredField(value.capturedAt),
     source: value.source,
-    active: nullablePath(value.active),
-    last: nullablePath(value.last),
-    sessionFoci: normalizePrivateRecords(value.sessionFoci),
+    active,
+    last,
+    sessionFoci,
     hardLock: normalizeLock(value.hardLock),
     ...(forkedFrom === undefined ? {} : { forkedFrom }),
   });

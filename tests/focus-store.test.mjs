@@ -11,6 +11,8 @@ import {
   createEmptyCatalog,
   createFocus,
   createSubfocus,
+  createSessionFocus,
+  findFocusPath,
   retireFocus,
   updateFocus,
 } from "../extensions/focus-core.mjs";
@@ -24,6 +26,7 @@ import {
   readKnowledgeEntry,
   subfocusDirectory,
   updateFocusCatalog,
+  promoteSessionRecord,
   writeKnowledgeEntry,
 } from "../extensions/focus-store.mjs";
 
@@ -44,6 +47,25 @@ function cleanup(cwd) {
 function createCatalogFocus(cwd, input = { name: "Focus A" }) {
   return updateFocusCatalog(cwd, (catalog) => createFocus(catalog, input, NOW));
 }
+
+test("promotion keeps a private child's captured parent and rejects retirement or stale revisions", (t) => {
+  const cwd = project();
+  t.after(() => cleanup(cwd));
+  const created = createCatalogFocus(cwd, { name: "Parent" });
+  const parent = findFocusPath(created.catalog, created.focus.id);
+  const privateChild = createSessionFocus({ agentSessionId: "child", capturedAt: NOW, active: parent, last: parent },
+    { name: "Private", scope: "only this", notes: ["useful"] }, parent, NOW).binding.sessionFoci[0];
+  const promoted = promoteSessionRecord(cwd, privateChild);
+  assert.equal(promoted.subfocus.scope, "only this");
+  assert.deepEqual(promoted.subfocus.notes, ["useful"]);
+  assert.equal(promoteSessionRecord(cwd, privateChild).subfocus.id, promoted.subfocus.id);
+  updateFocusCatalog(cwd, (catalog) => updateFocus(catalog, created.focus.id,
+    { createdAt: created.focus.createdAt, revision: created.focus.revision }, { scope: "changed" }, LATER));
+  assert.throws(() => promoteSessionRecord(cwd, privateChild), /stale/i);
+  const updated = loadFocusCatalog(cwd).foci.find((focus) => focus.id === created.focus.id);
+  updateFocusCatalog(cwd, (catalog) => retireFocus(catalog, updated.id, { createdAt: updated.createdAt, revision: updated.revision }));
+  assert.throws(() => promoteSessionRecord(cwd, privateChild), /Unknown focus/i);
+});
 
 function legacyState(overrides = {}) {
   return JSON.stringify({

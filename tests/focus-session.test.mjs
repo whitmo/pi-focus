@@ -107,6 +107,8 @@ test("private records survive restore and fork as bounded immutable snapshots", 
   assert.equal(fork.sessionFoci[0].id, "session-one");
   assert.notEqual(fork.sessionFoci, local.sessionFoci);
   assert.equal(restoreFocusBinding([entry("one", local)]).binding.active.focus.id, "session-one");
+  assert.equal(restoreFocusBinding([entry("one", { ...local, sessionFoci: [] })]), null);
+  assert.equal(restoreFocusBinding([entry("one", { ...local, active: { focus: { ...privateFocus, id: "session-unknown" }, subfocus: null } })]), null);
   assert.deepEqual(createLocalFocusBinding(binding).sessionFoci, []);
   const many = Array.from({ length: 32 }, (_, i) => ({ ...privateFocus, id: `s-${i}`, notes: ["é".repeat(450)] }));
   assert.throws(() => createLocalFocusBinding({ ...binding, sessionFoci: many }), /large/i);
