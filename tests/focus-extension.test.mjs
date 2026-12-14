@@ -195,6 +195,252 @@ function contextText(harness) {
   return result.messages.at(-1)?.content?.[0]?.text ?? "";
 }
 
+function editSessionState(h) {
+  return {
+    branch: structuredClone(h.sessionManager.getBranch()),
+    uiCount: h.uiChanges.length,
+    context: contextText(h),
+    messageCount: h.userMessages.length,
+    setActiveToolsCalls: h.setActiveToolsCalls,
+  };
+}
+
+for (const { selector, subfocusId, initial, goal } of [
+  { selector: "edit", subfocusId: null, initial: "Alpha goal", goal: "New goal" },
+  { selector: "edit alpha alpha-child", subfocusId: "alpha-child", initial: "Alpha child goal", goal: "New child goal" },
+]) {
+  test(`focus edit refreshes an active ${subfocusId ? "subfocus" : "focus"}`, async (t) => {
+    const { cwd, alpha } = createCatalog();
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    const editorCalls = [];
+    const h = createHarness(cwd, "edit-active", {
+      hasUI: true,
+      select: () => "Goals",
+      editor: (field, value) => { editorCalls.push([field, value]); return goal; },
+    });
+    await start(h);
+    if (subfocusId) {
+      bindChild(h, { focusId: "alpha", subfocusId });
+      updateFocusCatalog(cwd, (catalog) => updateFocus(catalog, "alpha", alpha.focus, { goals: "New parent goal" }));
+    } else {
+      await use(h, "alpha");
+    }
+    const before = editSessionState(h);
+    assert.match(before.context, new RegExp(initial));
+
+    await h.commands.get("focus").handler(selector, h.ctx);
+
+    assert.deepEqual(editorCalls, [["Goals", initial]]);
+    const path = findFocusPath(loadFocusCatalog(cwd), "alpha", subfocusId);
+    const saved = path.subfocus ?? path.focus;
+    assert.equal(saved.goals, goal);
+    assert.equal(saved.revision, 2);
+    const branch = h.sessionManager.getBranch();
+    assert.equal(branch.length, before.branch.length + 1);
+    assert.deepEqual(branch.at(-1).data.active, path);
+    assert.match(contextText(h), new RegExp(goal));
+    if (subfocusId) assert.match(contextText(h), /New parent goal/);
+    assert.equal(h.userMessages.length, before.messageCount);
+  });
+}
+
+test("focus edit updates a different focus", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const editorCalls = [];
+  const h = createHarness(cwd, "edit-other", {
+    hasUI: true,
+    select: () => "Goals",
+    editor: (field, value) => { editorCalls.push([field, value]); return "New beta goal"; },
+  });
+  await start(h);
+  await use(h, "alpha");
+  const before = editSessionState(h);
+  const beforeAlpha = findFocusPath(loadFocusCatalog(cwd), "alpha", "alpha-child");
+
+  await h.commands.get("focus").handler("edit beta", h.ctx);
+
+  assert.deepEqual(editorCalls, [["Goals", "Beta goal"]]);
+  const catalog = loadFocusCatalog(cwd);
+  const { focus: beta } = findFocusPath(catalog, "beta");
+  assert.equal(beta.goals, "New beta goal");
+  assert.equal(beta.revision, 2);
+  assert.deepEqual(findFocusPath(catalog, "alpha", "alpha-child"), beforeAlpha);
+  assert.deepEqual(editSessionState(h), before);
+});
+
+test("focus edit updates the parent without refreshing its active child", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const editorCalls = [];
+  const h = createHarness(cwd, "edit-parent", {
+    hasUI: true,
+    select: () => "Tool declarations",
+    editor: (field, value) => { editorCalls.push([field, value]); return "write"; },
+  });
+  await start(h);
+  bindChild(h, { focusId: "alpha", subfocusId: "alpha-child" });
+  const before = editSessionState(h);
+  const beforeChild = findFocusPath(loadFocusCatalog(cwd), "alpha", "alpha-child").subfocus;
+  const call = (toolName) => h.events.get("tool_call")({ toolName }, h.ctx);
+  assert.equal(call("read"), undefined);
+  assert.equal(call("write")?.block, true);
+
+  await h.commands.get("focus").handler("edit alpha", h.ctx);
+
+  assert.deepEqual(editorCalls, [["Tool declarations", "read"]]);
+  const path = findFocusPath(loadFocusCatalog(cwd), "alpha", "alpha-child");
+  assert.deepEqual(path.focus.activation.tools, ["write"]);
+  assert.equal(path.focus.revision, 2);
+  assert.deepEqual(path.subfocus, beforeChild);
+  assert.equal(call("read"), undefined);
+  assert.equal(call("write")?.block, true);
+  assert.deepEqual(editSessionState(h), before);
+});
+
+test("focus edit updates a named subfocus while unbound", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const h = createHarness(cwd, "edit-unbound", {
+    hasUI: true,
+    select: () => "Tool declarations",
+    editor: () => "bash, write",
+  });
+  await start(h);
+  const before = editSessionState(h);
+
+  await h.commands.get("focus").handler("edit alpha alpha-child", h.ctx);
+
+  const { focus, subfocus } = findFocusPath(loadFocusCatalog(cwd), "alpha", "alpha-child");
+  assert.deepEqual(subfocus.activation?.tools, ["bash", "write"]);
+  assert.equal(subfocus.revision, 2);
+  assert.equal(focus.revision, 1);
+  assert.deepEqual(editSessionState(h), before);
+});
+
+for (const concurrent of [true, false]) {
+  const id = concurrent ? "beta" : "alpha";
+  test(`focus edit ${concurrent ? "rejects a concurrent non-active edit" : "keeps the revision check for an explicit active target"}`, async (t) => {
+    const { cwd } = createCatalog();
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    const savePeerEdit = () => updateFocusCatalog(cwd, (catalog) => updateFocus(
+      catalog, id, findFocusPath(catalog, id).focus, { goals: "Peer goal" },
+    ));
+    const pickerTitles = [];
+    const editorCalls = [];
+    const h = createHarness(cwd, "edit-stale", {
+      hasUI: true,
+      select: (title) => { pickerTitles.push(title); return "Goals"; },
+      editor: (field, value) => {
+        editorCalls.push([field, value]);
+        if (concurrent) savePeerEdit();
+        return "My goal";
+      },
+    });
+    await start(h);
+    await use(h, "alpha");
+    if (!concurrent) savePeerEdit();
+    const before = editSessionState(h);
+
+    await h.commands.get("focus").handler(`edit ${id}`, h.ctx);
+
+    const { focus } = findFocusPath(loadFocusCatalog(cwd), id);
+    assert.equal(focus.goals, "Peer goal");
+    assert.equal(focus.revision, 2);
+    assert.equal(h.notices.at(-1)?.level, "warning");
+    assert.match(h.notices.at(-1).message, /stale catalog revision/i);
+    assert.deepEqual(pickerTitles, [`Edit focus: ${id}`]);
+    assert.deepEqual(editorCalls, [["Goals", concurrent ? "Beta goal" : "Alpha goal"]]);
+    assert.deepEqual(editSessionState(h), before);
+  });
+}
+
+test("focus edit rejects invalid catalog input", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const editorCalls = [];
+  const h = createHarness(cwd, "edit-invalid", {
+    hasUI: true,
+    select: () => "Tool declarations",
+    editor: (field, value) => { editorCalls.push([field, value]); return "x".repeat(201); },
+  });
+  await start(h);
+  await use(h, "alpha");
+  const before = editSessionState(h);
+  const beforeCatalog = loadFocusCatalog(cwd);
+
+  await h.commands.get("focus").handler("edit beta", h.ctx);
+
+  assert.deepEqual(editorCalls, [["Tool declarations", "bash"]]);
+  assert.equal(h.notices.at(-1)?.level, "warning");
+  assert.match(h.notices.at(-1).message, /invalid activation metadata/i);
+  assert.deepEqual(loadFocusCatalog(cwd), beforeCatalog);
+  assert.deepEqual(editSessionState(h), before);
+});
+
+test("focus edit rejects a bad selector or canceled edit", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  let field;
+  const editorCalls = [];
+  const h = createHarness(cwd, "edit-cancel", {
+    hasUI: true,
+    select: () => field,
+    editor: (...args) => { editorCalls.push(args); return undefined; },
+  });
+  await start(h);
+  await use(h, "alpha");
+  const before = editSessionState(h);
+  const beforeCatalog = loadFocusCatalog(cwd);
+  const selectsBefore = h.selectCalls;
+  const edit = (args) => h.commands.get("focus").handler(args, h.ctx);
+
+  for (const args of ["edit missing", "edit beta alpha-child", "edit alpha alpha-child extra"]) {
+    const noticeCount = h.notices.length;
+    await edit(args);
+    assert.equal(h.selectCalls, selectsBefore, args);
+    assert.deepEqual(editorCalls, [], args);
+    assert.equal(h.notices.length, noticeCount + 1, args);
+    assert.equal(h.notices.at(-1)?.level, "warning", args);
+  }
+  await edit("edit beta");
+  assert.equal(h.selectCalls, selectsBefore + 1);
+  assert.deepEqual(editorCalls, []);
+  field = "Goals";
+  await edit("edit beta");
+  assert.deepEqual(editorCalls, [["Goals", "Beta goal"]]);
+  assert.deepEqual(loadFocusCatalog(cwd), beforeCatalog);
+  assert.deepEqual(editSessionState(h), before);
+});
+
+test("focus edit does not treat a private record as a catalog match", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  updateFocusCatalog(cwd, (catalog) => createSubfocus(catalog, "alpha", { name: "Session local" }, NOW));
+  const h = createHarness(cwd, "edit-private", {
+    hasUI: true,
+    registeredFocusTools: true,
+    activeTools: ["focus_session_create"],
+    select: () => "Goals",
+    editor: () => "Catalog only",
+  });
+  await start(h);
+  await use(h, "alpha");
+  const created = await h.tools.get("focus_session_create").execute("call", {
+    name: "Local", parentFocusId: "alpha", reason: "narrow the work",
+  }, null, null, h.ctx);
+  assert.equal(created.details?.subfocusId, "session-local");
+  assert.equal(h.sessionManager.getBranch().at(-1).data.active.subfocus.session, true);
+  const before = editSessionState(h);
+
+  await h.commands.get("focus").handler("edit alpha session-local", h.ctx);
+
+  const { subfocus } = findFocusPath(loadFocusCatalog(cwd), "alpha", "session-local");
+  assert.equal(subfocus.goals, "Catalog only");
+  assert.equal(subfocus.revision, 2);
+  assert.deepEqual(editSessionState(h), before);
+});
+
 test("human hard lock permits project-local session children and unlocks by command", async (t) => {
   const { cwd } = createCatalog();
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
