@@ -86,6 +86,9 @@ Each running agent owns its active and last focus snapshots. Catalog edits do no
   snapshot, or unbind a top-level focus while retaining it for `/focus on`.
   No active focus is harmless. Works headlessly and never deletes data.
   The resulting binding is restored on `/resume`.
+- `/focus up` — return to the captured parent in this session without
+  deleting the subfocus, its KB, or its state. Works headlessly and
+  changes nothing without an active subfocus.
 - `/focus on|use|edit|delete|kb|expand|narrow|off|status|help`
 - `/focus lock project` — human-only: constrain agent changes to this
   project's focus or its session subfoci
