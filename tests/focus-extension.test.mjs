@@ -845,12 +845,20 @@ test("drop unbinds a top-level focus non-destructively and resume/on restores it
   assert.equal(h.status.get("focus"), undefined);
   assert.equal(h.events.get("tool_call")({ toolName: "bash" }, h.ctx), undefined);
   assert.deepEqual(focusFiles(cwd), files);
-  const resumed = createHarness(cwd, "drop-top", { branch: h.sessionManager.getBranch() });
+  const resumed = createHarness(cwd, "drop-top", { branch: h.sessionManager.getBranch(), hasUI: true });
   await start(resumed, "resume");
   assert.equal(contextText(resumed), "");
   await resumed.commands.get("focus").handler("on", resumed.ctx);
+  assert.deepEqual(resumed.userMessages, []);
+  assert.deepEqual(resumed.notices, [{ message: "focus: Alpha", level: "info" }]);
   assert.deepEqual(restoreFocusBinding(resumed.sessionManager.getBranch()).binding.active, original);
+  assert.equal(resumed.status.get("focus"), "focus:Alpha");
+  assert.deepEqual(resumed.uiChanges.filter(({ key }) => key === "title").at(-1), { key: "title", value: "pi — Alpha" });
+  assert.match(contextText(resumed), /## Current Focus/);
   assert.doesNotMatch(contextText(resumed), /Later catalog goal/);
+  await resumed.commands.get("focus").handler("on", resumed.ctx);
+  assert.equal(resumed.notices.length, 1);
+  assert.deepEqual(resumed.userMessages, []);
 });
 
 test("drop with no active focus is harmless and retains the previous snapshot", async (t) => {
@@ -903,13 +911,22 @@ for (const command of ["rename New name", "drop"]) {
 test("focus context stays hidden in the system prompt instead of adding transcript messages", async (t) => {
   const { cwd } = createCatalog();
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  const h = createHarness(cwd, "session-hidden-context");
+  const h = createHarness(cwd, "session-hidden-context", { hasUI: true });
 
   await start(h);
   await use(h, "alpha");
 
+  assert.deepEqual(h.userMessages, []);
+  assert.deepEqual(h.notices, [{ message: "focus: Alpha", level: "info" }]);
+  assert.equal(restoreFocusBinding(h.sessionManager.getBranch()).binding.active.focus.id, "alpha");
+  assert.equal(h.status.get("focus"), "focus:Alpha");
+  assert.deepEqual(h.uiChanges.filter(({ key }) => key === "title").at(-1), { key: "title", value: "pi — Alpha" });
   assert.equal(h.events.has("context"), false);
+  assert.match(contextText(h), /## Current Focus/);
   assert.match(contextText(h), /Focus: Alpha/);
+  await use(h, "alpha");
+  assert.equal(h.notices.length, 1);
+  assert.deepEqual(h.userMessages, []);
 });
 
 test("argument-bearing focus skill input preserves idle input and rejects in-flight switching", async (t) => {
@@ -1257,22 +1274,28 @@ test("commands use captured last, reconcile append outcomes, and complete catalo
   await start(h);
   await use(h, "alpha");
   await h.commands.get("focus").handler("off", h.ctx);
-  updateFocusCatalog(cwd, (catalog) => {
+  const edited = updateFocusCatalog(cwd, (catalog) => {
     const alpha = catalog.foci.find((focus) => focus.id === "alpha");
     return updateFocus(catalog, "alpha", { createdAt: alpha.createdAt, revision: alpha.revision }, { goals: "new disk value" }, NOW);
   });
   await h.commands.get("focus").handler("on", h.ctx);
   assert.match(contextText(h), /Alpha goal/);
   assert.doesNotMatch(contextText(h), /new disk value/);
+  await use(h, "alpha");
+  assert.equal(restoreFocusBinding(h.sessionManager.getBranch()).binding.active.focus.revision, edited.focus.revision);
+  assert.match(contextText(h), /new disk value/);
 
   const command = h.commands.get("focus");
   assert.deepEqual(command.getArgumentCompletions("").map((item) => item.value).slice(0, 3), ["new", "edit", "delete"]);
   assert.deepEqual(command.getArgumentCompletions("use ").map((item) => item.value), ["use alpha", "use beta"]);
 
+  h.notices.length = 0;
   h.throwAfterAppend = true;
   await use(h, "beta");
   assert.match(contextText(h), /Focus: Beta/);
   assert.match(h.notices.at(-1).message, /persistence failed/i);
+  assert.equal(h.notices.some(({ level }) => level === "info"), false);
+  assert.deepEqual(h.userMessages, []);
   assert.equal(restoreFocusBinding(h.sessionManager.getBranch()).binding.active.focus.id, "beta");
   assert.equal(h.setActiveToolsCalls, 0);
 });
