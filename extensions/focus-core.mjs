@@ -70,7 +70,7 @@ export function createSessionFocus(binding, input, parent = null, now = new Date
     throw new Error("focus: parent must be the selected durable project focus");
   }
   const existing = binding.sessionFoci ?? [];
-  const id = uniqueId(`session-${slugify(input.name)}`, [
+  const id = uniqueId(`session-${slugify(input.name)}`.slice(0, MAX_ID_LENGTH), [
     ...existing.map((record) => record.id), parent?.focus.id,
   ]);
   const record = {
