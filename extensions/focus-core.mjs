@@ -125,7 +125,11 @@ export function promoteSessionFocus(catalog, privateRecord, expectedParent, now 
     }
   }
   const fields = ["name", "goals", "scope", "constraints", "notes", "planningDocs", "refs"];
-  const matches = (record) => fields.every((field) => JSON.stringify(record[field]) === JSON.stringify(privateRecord[field]));
+  const matches = (record) => fields.every((field) => {
+    const value = ["notes", "planningDocs", "refs"].includes(field)
+      ? cleanList(privateRecord[field]) : clean(privateRecord[field]);
+    return JSON.stringify(record[field]) === JSON.stringify(value);
+  });
   const existing = (parent ? parent.subfocuses : normalized.foci).find(matches);
   if (existing) return { catalog: normalized, focus: parent ?? existing, ...(parent ? { subfocus: existing } : {}), reused: true };
   return parent
