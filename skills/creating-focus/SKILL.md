@@ -6,8 +6,15 @@ disable-model-invocation: true
 
 # Create a focus
 
-Create one focus and one initial wiki page after a short, fixed
-questionnaire. The text after this skill has one of two forms:
+This is the human-requested `/focus new` path: create one durable project
+focus and one initial wiki page after a short, fixed questionnaire. For
+agent-initiated exploratory work use `focus_session_create` instead, with a
+reason; the extension announces the change before binding a private session
+focus. A private focus survives resume and forks as an isolated snapshot. Use
+`focus_session_promote` with a reason if it later has lasting project value.
+A human-selected focus is guidance unless the human explicitly uses
+`/focus lock project` or `/focus lock exact`; only `/focus unlock` removes
+that lock. The text after this skill has one of two forms:
 
 - `Name:` and `Description:` lines from the `/focus new` form. Both are the
   user's own words. Use the name as given; do not rename it. Treat the

@@ -12,7 +12,11 @@ type FocusPath = {
   subfocus: { id: string; name: string; createdAt: string; revision: number; activation?: FocusActivation } | null;
 };
 
+type SessionRecord = { id: string; kind: "focus" | "subfocus"; projectParent?: FocusPath };
+
 type FocusBindingV1 = {
+  sessionFoci?: SessionRecord[];
+  hardLock?: { kind: "project" | "exact"; focusId: string; subfocusId?: string } | null;
   version: 1;
   agentSessionId: string;
   capturedAt: string;
@@ -79,9 +83,9 @@ type ExtensionAPI = {
     label: string;
     description: string;
     parameters: unknown;
-    execute: (toolCallId: string, params: FocusCreateInput, signal: unknown, onUpdate: unknown, ctx: CommandContext) => Promise<{
+    execute: (toolCallId: string, params: any, signal: unknown, onUpdate: unknown, ctx: CommandContext) => Promise<{
       content: { type: "text"; text: string }[];
-      details: { focusId: string; wikiPath: string };
+      details: any;
       isError?: boolean;
     }>;
   }) => void;
@@ -97,6 +101,9 @@ import {
   addFocusNote,
   createFocus,
   createSubfocus,
+  createSessionFocus,
+  selectSessionPath,
+  promoteSessionFocus,
   findFocusPath,
   findMatchingFoci,
   retireFocus,
@@ -113,6 +120,7 @@ import {
   readKnowledgeEntry,
   subfocusDirectory,
   updateFocusCatalog,
+  promoteSessionRecord,
   writeKnowledgeEntry,
 } from "./focus-store.mjs";
 // @ts-ignore JavaScript helpers keep the extension testable with node:test.
@@ -126,13 +134,17 @@ import {
   FOCUS_BINDING_CUSTOM_TYPE,
   createForkedFocusBinding,
   createLocalFocusBinding,
+  canAgentSelect,
+  setHumanFocusLock,
   focusBindingIds,
   restoreFocusBinding,
 } from "./focus-session.mjs";
 
 const CHILD_FOCUS_BIND_CHANNEL = "pi-focus:bind-child";
 const SKILL_PARENT = fileURLToPath(new URL("../skills", import.meta.url));
-const SUBCOMMANDS = ["new", "edit", "delete", "rename", "drop", "kb", "on", "expand", "narrow", "off", "status", "use", "help"];
+const FOCUS_ANNOUNCEMENT_TYPE = "pi-focus:announcement";
+const AGENT_FOCUS_TOOLS = ["focus_session_create", "focus_session_select", "focus_project_select", "focus_session_promote"];
+const SUBCOMMANDS = ["new", "edit", "delete", "rename", "drop", "kb", "on", "expand", "narrow", "off", "status", "use", "help", "lock", "unlock"];
 
 export default function focusExtension(pi: ExtensionAPI): void {
   let current: { entryId: string; binding: FocusBindingV1 } | null = null;
@@ -171,11 +183,17 @@ export default function focusExtension(pi: ExtensionAPI): void {
   };
 
   const appendLocal = (ctx: CommandContext, active: FocusPath | null, last: FocusPath | null = active): ReturnType<AppendAndReconcile> => {
+    const previous = current?.binding;
+    const lock = previous?.hardLock;
+    const compatible = !lock || (active?.focus.id === lock.focusId && !active.focus.session &&
+      (lock.kind === "project" || active.subfocus?.id === lock.subfocusId));
     return appendAndReconcile(ctx, createLocalFocusBinding({
       agentSessionId: ctx.sessionManager.getSessionId(),
       capturedAt: new Date().toISOString(),
       active,
       last,
+      sessionFoci: previous?.sessionFoci,
+      hardLock: compatible ? lock : null,
     }));
   };
 
@@ -350,6 +368,11 @@ export default function focusExtension(pi: ExtensionAPI): void {
   pi.on("tool_call", (event, _ctx: CommandContext) => {
     // Creation and its user clarification stay available under the previous focus's guard.
     if (event.toolName === "focus_create" || event.toolName === "ask_user_question") return;
+    if (AGENT_FOCUS_TOOLS.includes(event.toolName)) {
+      if (!registeredTools().includes(event.toolName)) return { block: true, reason: `focus: ${event.toolName} is not registered` };
+      if (!activeTools().includes(event.toolName)) return { block: true, reason: `focus: ${event.toolName} is inactive` };
+      return;
+    }
     const active = current?.binding.active;
     const policy = active ? resolvePathToolPolicy(active, registeredTools(), activeTools()) : null;
     if (!policy || policy.allowed.includes(event.toolName)) return;
@@ -399,6 +422,104 @@ export default function focusExtension(pi: ExtensionAPI): void {
     },
   });
 
+  const agentError = (error: unknown) => ({
+    content: [{ type: "text" as const, text: `focus: ${error instanceof Error ? error.message : String(error)}` }],
+    details: {}, isError: true,
+  });
+
+  const restorePriorBinding = (ctx: CommandContext, before: FocusBindingV1 | undefined): boolean => {
+    current = restoreFocusBinding(ctx.sessionManager.getBranch());
+    if (JSON.stringify(current?.binding.active) !== JSON.stringify(before?.active) && before) {
+      try { pi.appendEntry(FOCUS_BINDING_CUSTOM_TYPE, createLocalFocusBinding(before)); } catch {}
+      current = restoreFocusBinding(ctx.sessionManager.getBranch());
+    }
+    updateFocusStatus(ctx, current?.binding.active ?? null);
+    return JSON.stringify(current?.binding.active) === JSON.stringify(before?.active);
+  };
+
+  const announceAndBind = (ctx: CommandContext, reason: string, target: FocusPath,
+    operation: () => FocusBindingV1 | { binding: FocusBindingV1; publishedId: string }, promotion = false) => {
+    if (typeof reason !== "string" || !reason.trim()) throw new Error("reason is required");
+    if (ctx.hasUI === false || !["tui", "rpc"].includes(ctx.mode ?? "")) throw new Error("visible synchronous announcement unavailable in this host");
+    if (!canAgentSelect(current?.binding ?? createLocalFocusBinding({ agentSessionId: ctx.sessionManager.getSessionId(), capturedAt: new Date().toISOString(), active: null, last: null }), target)) {
+      throw new Error("human hard lock prevents this switch");
+    }
+    const oldBinding = current?.binding;
+    const oldPath = oldBinding?.active ?? null;
+    const announce = { reason: reason.trim(), old: oldPath ? { focusId: oldPath.focus.id, subfocusId: oldPath.subfocus?.id ?? null } : null,
+      next: { focusId: target.focus.id, subfocusId: target.subfocus?.id ?? null }, ...(promotion ? { promotion: true } : {}) };
+    ctx.ui.notify(`focus: ${oldPath?.subfocus?.name ?? oldPath?.focus.name ?? "off"} → ${target.subfocus?.name ?? target.focus.name}${promotion ? " (project)" : ""}; ${announce.reason}`, "info");
+    pi.appendEntry(FOCUS_ANNOUNCEMENT_TYPE, announce);
+    const output = operation();
+    const binding = "binding" in output ? output.binding : output;
+    const publishedId = "binding" in output ? output.publishedId : null;
+    const result = appendAndReconcile(ctx, binding);
+    if (!result.ok) {
+      const restored = restorePriorBinding(ctx, oldBinding);
+      throw new Error(`${publishedId ? `complete record ${publishedId} published; ` : ""}${restored ? "binding unchanged" : "binding may have changed; inspect /focus status and recover with /focus use"}: ${result.error}`);
+    }
+  };
+
+  const agentTool = (name: string, parameters: unknown, action: (params: any, ctx: CommandContext) => { path: FocusPath; commit: () => FocusBindingV1 }) => {
+    pi.registerTool({ name, label: name, description: "Announce and manage session or project focus", parameters,
+      async execute(_id, params, _signal, _update, ctx) {
+        try {
+          if (!registeredTools().includes(name) || !activeTools().includes(name)) throw new Error("focus tool is not registered and active");
+          const { path, commit } = action(params, ctx);
+          announceAndBind(ctx, params.reason, path, commit);
+          return { content: [{ type: "text", text: `focus: ${path.subfocus?.name ?? path.focus.name}` }], details: { focusId: path.focus.id, subfocusId: path.subfocus?.id ?? null } };
+        } catch (error) { return agentError(error); }
+      },
+    });
+  };
+  const reasonSchema = { reason: Type.String({ minLength: 1 }) };
+  agentTool("focus_session_create", Type.Object({ name: Type.String(), parentFocusId: Type.Optional(Type.String()), goals: Type.Optional(Type.String()), scope: Type.Optional(Type.String()), constraints: Type.Optional(Type.String()), notes: Type.Optional(Type.Array(Type.String())), ...reasonSchema }), (params, ctx) => {
+    const parent = params.parentFocusId ? findFocusPath(loadFocusCatalog(ctx.cwd), params.parentFocusId) : null;
+    const source = current?.binding ?? createLocalFocusBinding({ agentSessionId: ctx.sessionManager.getSessionId(), capturedAt: new Date().toISOString(), active: null, last: null });
+    const next = createSessionFocus(source, params, parent);
+    return { path: next.path, commit: () => next.binding };
+  });
+  agentTool("focus_session_select", Type.Object({ sessionFocusId: Type.String(), ...reasonSchema }), (params, ctx) => {
+    if (!current) throw new Error("no session binding");
+    const path = selectSessionPath(current.binding, params.sessionFocusId);
+    return { path, commit: () => createLocalFocusBinding({ ...current!.binding, capturedAt: new Date().toISOString(), active: path, last: path }) };
+  });
+  agentTool("focus_project_select", Type.Object({ focusId: Type.String(), subfocusId: Type.Optional(Type.String()), ...reasonSchema }), (params, ctx) => {
+    const path = findFocusPath(loadFocusCatalog(ctx.cwd), params.focusId, params.subfocusId ?? null);
+    const source = current?.binding ?? createLocalFocusBinding({ agentSessionId: ctx.sessionManager.getSessionId(), capturedAt: new Date().toISOString(), active: null, last: null });
+    return { path, commit: () => createLocalFocusBinding({ ...source, capturedAt: new Date().toISOString(), active: path, last: path }) };
+  });
+
+  pi.registerTool({
+    name: "focus_session_promote", label: "Promote Session Focus",
+    description: "Announce and publish a session focus as a durable project record",
+    parameters: Type.Object({ sessionFocusId: Type.String(), ...reasonSchema }),
+    async execute(_id, params, _signal, _update, ctx) {
+      try {
+        if (!registeredTools().includes("focus_session_promote") || !activeTools().includes("focus_session_promote")) throw new Error("focus tool is not registered and active");
+        if (!current) throw new Error("no session binding");
+        const record = current.binding.sessionFoci?.find((item) => item.id === params.sessionFocusId);
+        if (!record) throw new Error("unknown session focus");
+        // Validate the parent and candidate before announcing; the store checks
+        // them again while holding its catalog lock after the announcement.
+        const candidate = promoteSessionFocus(loadFocusCatalog(ctx.cwd), record, record.projectParent?.focus ?? null);
+        const target = record.kind === "subfocus"
+          ? findFocusPath(candidate.catalog, candidate.focus.id, candidate.subfocus.id)
+          : findFocusPath(candidate.catalog, candidate.focus.id);
+        announceAndBind(ctx, params.reason, target, () => {
+          const published = promoteSessionRecord(ctx.cwd, record);
+          const path = findFocusPath(published.catalog, published.focus.id, published.subfocus?.id ?? null);
+          const publishedId = published.subfocus?.id ?? published.focus.id;
+          if (path.focus.id !== target.focus.id || path.subfocus?.id !== target.subfocus?.id) {
+            throw new Error(`complete record ${publishedId} published but target changed; binding unchanged; retry promotion`);
+          }
+          return { binding: createLocalFocusBinding({ ...current!.binding, capturedAt: new Date().toISOString(), active: path, last: path }), publishedId };
+        }, true);
+        return { content: [{ type: "text", text: `focus: promoted ${target.subfocus?.name ?? target.focus.name}` }], details: { focusId: target.focus.id, subfocusId: target.subfocus?.id ?? null } };
+      } catch (error) { return agentError(error); }
+    },
+  });
+
   pi.registerCommand("focus", {
     description: "Set and steer current work focus — use new | edit | delete | rename | drop | kb | on | expand | narrow | off | status",
     getArgumentCompletions(prefix: string): AutocompleteItem[] | null {
@@ -424,12 +545,24 @@ export default function focusExtension(pi: ExtensionAPI): void {
       if (!["status", "help"].includes(sub) && ctx.isIdle && !ctx.isIdle()) {
         await ctx.waitForIdle?.();
       }
-      const requiresUI = !["off", "drop", "rename", "status", "use", "on", "help", "new"].includes(sub);
+      const requiresUI = !["off", "drop", "rename", "status", "use", "on", "help", "new", "lock", "unlock"].includes(sub);
       if (!ctx.hasUI && requiresUI) {
         ctx.ui.notify("focus: interactive focus management is unavailable in this host", "warning");
         return;
       }
-      if (!sub) {
+      if (sub === "lock" || sub === "unlock") {
+        try {
+          const active = current?.binding.active;
+          if (sub === "lock" && !active) throw new Error("select a project focus first");
+          const scope = sub === "unlock" ? null : rest[0] === "project"
+            ? { kind: "project", focusId: active!.focus.id }
+            : rest[0] === "exact" && active!.subfocus
+              ? { kind: "exact", focusId: active!.focus.id, subfocusId: active!.subfocus.id }
+              : (() => { throw new Error("use /focus lock project or /focus lock exact on an active subfocus"); })();
+          const result = appendAndReconcile(ctx, setHumanFocusLock(current!.binding, scope));
+          if (result.ok) ctx.ui.notify(sub === "unlock" ? "focus: unlocked" : `focus: locked ${rest[0]}`, "info");
+        } catch (error) { ctx.ui.notify(`focus: ${(error as Error).message}`, "warning"); }
+      } else if (!sub) {
         await handleChooser(ctx, pi, bindCatalogFocus, "", capabilities());
       } else if (sub === "new") {
         const hint = rest.join(" ");
@@ -694,6 +827,8 @@ async function handleDelete(ctx: CommandContext, active: FocusPath | null, appen
       capturedAt: new Date().toISOString(),
       active: null,
       last: null,
+      sessionFoci: restoreFocusBinding(ctx.sessionManager.getBranch())?.binding.sessionFoci,
+      hardLock: null,
     }));
   }
   updateFocusStatus(ctx, active?.focus.id === focus.id ? null : active);
@@ -797,11 +932,11 @@ function handleStatus(ctx: CommandContext, active: FocusPath | null, capabilitie
   ctx.ui.notify(buildFocusContext(active, focusPaths(ctx.cwd, active), capabilities), "info");
 }
 
-function focusPaths(cwd: string, active: FocusPath): { focus: Record<string, string>; subfocus?: Record<string, string> } {
+function focusPaths(cwd: string, active: FocusPath): { focus?: Record<string, string>; subfocus?: Record<string, string> } {
   const paths = (container: string) => ({ container, kb: join(container, "kb"), state: join(container, "state") });
   return {
-    focus: paths(focusDirectory(cwd, active.focus.id)),
-    ...(active.subfocus ? { subfocus: paths(subfocusDirectory(cwd, active.focus.id, active.subfocus.id)) } : {}),
+    ...(active.focus.session ? {} : { focus: paths(focusDirectory(cwd, active.focus.id)) }),
+    ...(active.subfocus && !active.subfocus.session ? { subfocus: paths(subfocusDirectory(cwd, active.focus.id, active.subfocus.id)) } : {}),
   };
 }
 
@@ -836,6 +971,9 @@ function focusHelp(): string {
     "  /focus expand     append notes/refs/docs to active focus",
     "  /focus narrow     create an active subfocus",
     "  /focus use <id>   switch to an existing focus",
+    "  /focus lock project  lock agent to this project (session subfoci allowed)",
+    "  /focus lock exact    lock agent to the active subfocus",
+    "  /focus unlock        release the human hard lock",
     "  /focus off        deactivate focus, keeping last focus",
     "  /focus status     show captured context and guard availability",
   ].join("\n");

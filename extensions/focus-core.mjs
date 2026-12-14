@@ -1,4 +1,4 @@
-import { normalizeFocusPathSnapshot } from "./focus-session.mjs";
+import { createLocalFocusBinding, normalizeFocusPathSnapshot } from "./focus-session.mjs";
 
 export function createEmptyCatalog() {
   return {
@@ -61,6 +61,80 @@ export function createFocus(catalog, input, now = new Date().toISOString()) {
     },
     focus,
   };
+}
+
+export function createSessionFocus(binding, input, parent = null, now = new Date().toISOString()) {
+  if (!input || typeof input.name !== "string" || !input.name.trim()) throw new Error("focus: name is required");
+  if (parent && (!binding.active || binding.active.focus.session || binding.active.subfocus ||
+    parent.focus?.id !== binding.active.focus.id || parent.focus?.revision !== binding.active.focus.revision || parent.subfocus)) {
+    throw new Error("focus: parent must be the selected durable project focus");
+  }
+  const existing = binding.sessionFoci ?? [];
+  const id = uniqueId(`session-${slugify(input.name)}`.slice(0, MAX_ID_LENGTH), [
+    ...existing.map((record) => record.id), parent?.focus.id,
+  ]);
+  const record = {
+    kind: parent ? "subfocus" : "focus",
+    session: true,
+    id,
+    parentId: parent?.focus.id ?? null,
+    name: input.name.trim(),
+    goals: input.goals ?? "",
+    scope: input.scope ?? "",
+    constraints: input.constraints ?? "",
+    notes: input.notes ?? [],
+    planningDocs: input.planningDocs ?? [],
+    refs: input.refs ?? [],
+    revision: 1,
+    createdAt: now,
+    updatedAt: now,
+    ...(parent ? { projectParent: parent } : {}),
+  };
+  const path = parent
+    ? normalizeFocusPathSnapshot({ focus: parent.focus, subfocus: record })
+    : normalizeFocusPathSnapshot({ focus: record, subfocus: null });
+  const next = createLocalFocusBinding({
+    ...binding,
+    agentSessionId: binding.agentSessionId,
+    capturedAt: now,
+    active: path,
+    last: path,
+    sessionFoci: [...existing, record],
+  });
+  return { binding: next, path: next.active };
+}
+
+export function selectSessionPath(binding, sessionId) {
+  const record = binding.sessionFoci?.find((item) => item.id === sessionId);
+  if (!record) throw new Error(`focus: unknown session focus: ${sessionId}`);
+  return record.kind === "focus"
+    ? normalizeFocusPathSnapshot({ focus: record, subfocus: null })
+    : normalizeFocusPathSnapshot({ focus: record.projectParent.focus, subfocus: record });
+}
+
+export function promoteSessionFocus(catalog, privateRecord, expectedParent, now = new Date().toISOString()) {
+  const normalized = normalizeFocusCatalog(catalog);
+  if (!privateRecord?.session) throw new Error("focus: invalid session focus");
+  const parentId = privateRecord.kind === "subfocus" ? privateRecord.parentId : null;
+  let parent = null;
+  if (parentId) {
+    parent = findFocus(normalized, parentId);
+    if (!expectedParent || expectedParent.id !== parent.id ||
+      expectedParent.createdAt !== parent.createdAt || expectedParent.revision !== parent.revision) {
+      throw new Error("focus: stale catalog parent revision");
+    }
+  }
+  const fields = ["name", "goals", "scope", "constraints", "notes", "planningDocs", "refs"];
+  const matches = (record) => fields.every((field) => {
+    const value = ["notes", "planningDocs", "refs"].includes(field)
+      ? cleanList(privateRecord[field]) : clean(privateRecord[field]);
+    return JSON.stringify(record[field]) === JSON.stringify(value);
+  });
+  const existing = (parent ? parent.subfocuses : normalized.foci).find(matches);
+  if (existing) return { catalog: normalized, focus: parent ?? existing, ...(parent ? { subfocus: existing } : {}), reused: true };
+  return parent
+    ? createSubfocus(normalized, parent.id, privateRecord, now)
+    : createFocus(normalized, privateRecord, now);
 }
 
 export function updateFocus(catalog, id, expected, input, now = new Date().toISOString()) {

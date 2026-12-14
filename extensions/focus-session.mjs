@@ -10,6 +10,8 @@ const MAX_ACTIVATION_LIST_ITEMS = 8;
 const MAX_TOOL_ITEMS = 128;
 const MAX_TOOL_NAME_LENGTH = 200;
 const MAX_PATH_YAML_BYTES = 24_000;
+const MAX_PRIVATE_YAML_BYTES = 32_000;
+const MAX_PRIVATE_RECORDS = 32;
 
 export function restoreFocusBinding(entries) {
   if (!Array.isArray(entries)) return null;
@@ -45,6 +47,8 @@ export function createLocalFocusBinding(input) {
     source: "local",
     active: input.active,
     last: input.last,
+    sessionFoci: input.sessionFoci,
+    hardLock: input.hardLock,
   });
 }
 
@@ -58,6 +62,8 @@ export function createForkedFocusBinding(sessionId, sourceEntry) {
     source: "fork",
     active: source.active,
     last: source.last,
+    sessionFoci: source.sessionFoci,
+    hardLock: source.hardLock,
     forkedFrom: { sessionId: source.agentSessionId, entryId: sourceEntry.entryId },
   });
 }
@@ -66,7 +72,8 @@ export function normalizeFocusPathSnapshot(value) {
   if (!isRecord(value)) invalidPath();
   const focus = normalizeContainer(value.focus, "focus");
   const subfocus = value.subfocus === null ? null : normalizeContainer(value.subfocus, "subfocus");
-  if (subfocus !== null && subfocus.parentId !== focus.id) invalidPath();
+  if (subfocus !== null && (subfocus.parentId !== focus.id ||
+    (subfocus.session && subfocus.id === focus.id))) invalidPath();
 
   const snapshot = { focus, subfocus };
   if (Buffer.byteLength(stringify(snapshot), "utf8") > MAX_PATH_YAML_BYTES) {
@@ -81,13 +88,25 @@ function normalizeBinding(value) {
   const forkedFrom = value.forkedFrom === undefined ? undefined : normalizeForkedFrom(value.forkedFrom);
   if ((value.source === "local") !== (forkedFrom === undefined)) invalidBinding();
 
+  const sessionFoci = normalizePrivateRecords(value.sessionFoci);
+  const active = nullablePath(value.active);
+  const last = nullablePath(value.last);
+  for (const path of [active, last]) {
+    const privateRecord = path?.subfocus?.session ? path.subfocus : path?.focus?.session ? path.focus : null;
+    if (!privateRecord) continue;
+    const source = sessionFoci.find((record) => record.id === privateRecord.id && record.kind === privateRecord.kind);
+    if (!source || (privateRecord.kind === "subfocus" &&
+      (path.focus.id !== source.projectParent.focus.id || path.focus.createdAt !== source.projectParent.focus.createdAt))) invalidBinding();
+  }
   return deepFreeze({
     version: 1,
     agentSessionId: id(value.agentSessionId),
     capturedAt: requiredField(value.capturedAt),
     source: value.source,
-    active: nullablePath(value.active),
-    last: nullablePath(value.last),
+    active,
+    last,
+    sessionFoci,
+    hardLock: normalizeLock(value.hardLock),
     ...(forkedFrom === undefined ? {} : { forkedFrom }),
   });
 }
@@ -122,7 +141,56 @@ function normalizeContainer(value, expectedKind) {
     notes: list(value.notes),
   };
   if (value.activation !== undefined) container.activation = normalizeActivation(value.activation);
+  if (value.session === true) container.session = true;
   return deepFreeze(container);
+}
+
+function normalizePrivateRecords(value) {
+  if (value === undefined) return Object.freeze([]);
+  if (!Array.isArray(value) || value.length > MAX_PRIVATE_RECORDS ||
+    !value.every((_, index) => index in value)) invalidBinding();
+  const records = value.map((record) => {
+    if (!isRecord(record) || record.session !== true) invalidBinding();
+    const normalized = normalizeContainer(record, record.kind);
+    if (record.kind !== "focus" && record.kind !== "subfocus") invalidBinding();
+    const projectParent = record.projectParent === undefined ? undefined : normalizeFocusPathSnapshot(record.projectParent);
+    if (record.kind === "subfocus" && (!projectParent || projectParent.subfocus ||
+      projectParent.focus.session || projectParent.focus.id !== record.parentId)) invalidBinding();
+    if (record.kind === "focus" && projectParent) invalidBinding();
+    return deepFreeze({ ...normalized, ...(projectParent ? { projectParent } : {}) });
+  });
+  if (new Set(records.map((record) => record.id)).size !== records.length ||
+    Buffer.byteLength(stringify(records), "utf8") > MAX_PRIVATE_YAML_BYTES) {
+    throw new Error("focus: private session records are invalid or too large");
+  }
+  return deepFreeze(records);
+}
+
+function normalizeLock(value) {
+  if (value === undefined || value === null) return null;
+  if (!isRecord(value) || !["project", "exact"].includes(value.kind)) invalidBinding();
+  const focusId = id(value.focusId);
+  if (value.kind === "project") return deepFreeze({ kind: "project", focusId });
+  return deepFreeze({ kind: "exact", focusId, subfocusId: id(value.subfocusId) });
+}
+
+export function canAgentSelect(binding, target) {
+  const lock = normalizeBinding(binding).hardLock;
+  if (!lock) return true;
+  if (!target || target.focus?.id !== lock.focusId || target.focus?.session) return false;
+  return lock.kind === "project" || (target.subfocus?.id === lock.subfocusId &&
+    Boolean(target.subfocus?.session) === Boolean(normalizeBinding(binding).active?.subfocus?.session));
+}
+
+export function setHumanFocusLock(binding, scope) {
+  const normalized = normalizeBinding(binding);
+  const hardLock = normalizeLock(scope);
+  if (hardLock && (!normalized.active || normalized.active.focus.session ||
+    normalized.active.focus.id !== hardLock.focusId ||
+    (hardLock.kind === "exact" && normalized.active.subfocus?.id !== hardLock.subfocusId))) {
+    throw new Error("focus: lock must target the active project path");
+  }
+  return createLocalFocusBinding({ ...normalized, hardLock });
 }
 
 function normalizeActivation(value) {

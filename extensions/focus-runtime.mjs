@@ -78,8 +78,8 @@ function renderContext(path, paths, capabilities, policy, options) {
       options.compactPaths
         ? compactContainerPaths(paths, Boolean(path.subfocus))
         : [
-            ...containerPaths("Focus", paths.focus),
-            ...(path.subfocus && paths.subfocus ? containerPaths("Subfocus", paths.subfocus) : []),
+            ...(paths.focus ? containerPaths("Focus", paths.focus) : ["- Session-only focus: no shared catalog paths"]),
+            ...(path.subfocus && paths.subfocus ? containerPaths("Subfocus", paths.subfocus) : path.subfocus?.session ? ["- Session-only subfocus: no shared catalog paths"] : []),
           ]),
     section("Activation declarations (inert):", [
       ...activation("Focus", path.focus.activation),
@@ -175,6 +175,7 @@ function containerPaths(label, paths) {
 }
 
 function compactContainerPaths(paths, includeSubfocus) {
+  if (!paths.focus) return ["- Session-only focus: no shared catalog paths"];
   const root = paths.focus.container;
   const relativePath = (value) => compactPath(relative(root, value) || ".", MAX_COMPACT_PATH_LENGTH);
   return [

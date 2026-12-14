@@ -54,6 +54,13 @@ function createHarness(cwd, sessionId, options = {}) {
   let idle = options.isIdle ?? true;
   let activeTools = [...(options.activeTools ?? ["read", "bash", "write"])];
   let throwAfterAppend = false;
+  let throwBeforeAppend = false;
+  let throwBindingAppend = false;
+  let throwBindingAfterAppend = false;
+  let failCompensation = false;
+  let bindingAppends = 0;
+  let throwNotify = false;
+  const timeline = [];
   const sessionManager = {
     sessionId,
     branch: options.branch ?? [],
@@ -68,6 +75,9 @@ function createHarness(cwd, sessionId, options = {}) {
     registerTool(tool) { tools.set(tool.name, tool); },
     sendUserMessage(message, options) { userMessages.push({ message, options }); },
     appendEntry(customType, data) {
+      timeline.push({ kind: "append", customType, data });
+      if (customType === FOCUS_BINDING_CUSTOM_TYPE) bindingAppends += 1;
+      if (throwBeforeAppend || (throwBindingAppend && customType === FOCUS_BINDING_CUSTOM_TYPE) || (failCompensation && bindingAppends === 3)) throw new Error("persistence failed before append");
       sessionManager.branch.push({
         type: "custom",
         id: `entry-${sessionManager.branch.length + 1}`,
@@ -75,10 +85,10 @@ function createHarness(cwd, sessionId, options = {}) {
         customType,
         data,
       });
-      if (throwAfterAppend) throw new Error("persistence failed after leaf advance");
+      if (throwAfterAppend || (throwBindingAfterAppend && customType === FOCUS_BINDING_CUSTOM_TYPE)) throw new Error("persistence failed after leaf advance");
     },
     getActiveTools() { return [...activeTools]; },
-    getAllTools() { return ["read", "bash", "write"].map((name) => ({ name })); },
+    getAllTools() { return [...new Set(["read", "bash", "write", ...(options.registeredFocusTools ? [...tools.keys()] : [])])].map((name) => ({ name })); },
     getCommands() {
       return (options.commands ?? []).map((name) => ({ name, source: "extension" }));
     },
@@ -105,7 +115,7 @@ function createHarness(cwd, sessionId, options = {}) {
       async input(title, placeholder) { return options.input?.(title, placeholder); },
       async editor(title, initial) { return options.editor?.(title, initial); },
       async custom(factory) { customCalls += 1; return options.custom?.(factory); },
-      notify(message, level) { notices.push({ message, level }); },
+      notify(message, level) { timeline.push({ kind: "notify", message }); if (throwNotify) throw new Error("notify failed"); notices.push({ message, level }); },
       setStatus(key, value) { uiChanges.push({ key, value }); status.set(key, value); },
       setTitle(value) { uiChanges.push({ key: "title", value }); },
       theme: { fg(_color, text) { return text; } },
@@ -126,6 +136,12 @@ function createHarness(cwd, sessionId, options = {}) {
     uiChanges,
     sessionManager,
     userMessages,
+    timeline,
+    set throwBeforeAppend(value) { throwBeforeAppend = value; },
+    set throwBindingAppend(value) { throwBindingAppend = value; },
+    set throwBindingAfterAppend(value) { throwBindingAfterAppend = value; },
+    set failCompensation(value) { failCompensation = value; bindingAppends = 1; },
+    set throwNotify(value) { throwNotify = value; },
     get selectCalls() { return selectCalls; },
     get customCalls() { return customCalls; },
     get setActiveToolsCalls() { return setActiveToolsCalls; },
@@ -178,6 +194,124 @@ function contextText(harness) {
   const result = harness.events.get("context")({ messages: [] }, harness.ctx);
   return result.messages.at(-1)?.content?.[0]?.text ?? "";
 }
+
+test("human hard lock permits project-local session children and unlocks by command", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const h = createHarness(cwd, "lock", { hasUI: true, registeredFocusTools: true, activeTools: ["read", "focus_session_create", "focus_session_select", "focus_project_select", "focus_session_promote"] });
+  await start(h);
+  await use(h, "alpha");
+  await h.commands.get("focus").handler("lock project", h.ctx);
+  assert.equal(restoreFocusBinding(h.sessionManager.getBranch()).binding.hardLock.kind, "project");
+  const create = await h.tools.get("focus_session_create").execute("call", { name: "Slice", parentFocusId: "alpha", reason: "narrow the work" }, null, null, h.ctx);
+  assert.equal(create.isError, undefined);
+  const blocked = await h.tools.get("focus_project_select").execute("call", { focusId: "beta", reason: "switch" }, null, null, h.ctx);
+  assert.equal(h.events.get("tool_call")({ toolName: "focus_session_create" }, h.ctx), undefined);
+  h.activeTools = ["read"];
+  assert.match(h.events.get("tool_call")({ toolName: "focus_session_create" }, h.ctx).reason, /inactive/);
+  h.activeTools = ["read", "focus_session_create", "focus_session_select", "focus_project_select", "focus_session_promote"];
+  assert.equal(blocked.isError, true);
+  await h.commands.get("focus").handler("lock exact", h.ctx);
+  assert.equal(restoreFocusBinding(h.sessionManager.getBranch()).binding.hardLock.kind, "exact");
+  await h.commands.get("focus").handler("unlock", h.ctx);
+  assert.equal(restoreFocusBinding(h.sessionManager.getBranch()).binding.hardLock, null);
+});
+
+test("agent operations announce before mutation; headless and failed announcement preserve binding", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const h = createHarness(cwd, "agent", { hasUI: true, registeredFocusTools: true, activeTools: ["focus_project_select", "focus_session_create", "focus_session_select", "focus_session_promote"] });
+  await start(h);
+  const before = h.timeline.length;
+  const selected = await h.tools.get("focus_project_select").execute("call", { focusId: "alpha", reason: "match task" }, null, null, h.ctx);
+  assert.equal(selected.isError, undefined);
+  assert.equal(h.timeline[before].kind, "notify");
+  assert.match(h.timeline[before].message, /match task/);
+  assert.equal(h.timeline[before + 1].customType, "pi-focus:announcement");
+  assert.equal(h.timeline[before + 2].customType, FOCUS_BINDING_CUSTOM_TYPE);
+  h.throwBeforeAppend = true;
+  const failed = await h.tools.get("focus_project_select").execute("call", { focusId: "beta", reason: "different task" }, null, null, h.ctx);
+  assert.equal(failed.isError, true);
+  assert.equal(restoreFocusBinding(h.sessionManager.getBranch()).binding.active.focus.id, "alpha");
+  h.throwBeforeAppend = false;
+  h.throwBindingAfterAppend = true;
+  const late = await h.tools.get("focus_project_select").execute("call", { focusId: "beta", reason: "switch late" }, null, null, h.ctx);
+  assert.equal(late.isError, true);
+  assert.equal(restoreFocusBinding(h.sessionManager.getBranch()).binding.active.focus.id, "alpha");
+  h.throwBindingAfterAppend = false;
+  h.throwNotify = true;
+  assert.equal((await h.tools.get("focus_project_select").execute("call", { focusId: "beta", reason: "switch" }, null, null, h.ctx)).isError, true);
+  assert.equal(restoreFocusBinding(h.sessionManager.getBranch()).binding.active.focus.id, "alpha");
+  const headless = createHarness(cwd, "headless");
+  await start(headless);
+  assert.equal((await headless.tools.get("focus_project_select").execute("call", { focusId: "beta", reason: "switch" }, null, null, headless.ctx)).isError, true);
+  assert.equal(restoreFocusBinding(headless.sessionManager.getBranch()).binding.active, null);
+});
+
+test("agent selects a project when a resumed session has no binding", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const h = createHarness(cwd, "unbound-resume", { hasUI: true, registeredFocusTools: true, activeTools: ["focus_project_select"] });
+  await start(h, "resume");
+  assert.equal(h.sessionManager.getBranch().length, 0);
+  const selected = await h.tools.get("focus_project_select").execute("call", { focusId: "alpha", reason: "match task" }, null, null, h.ctx);
+  assert.equal(selected.isError, undefined);
+  assert.equal(h.timeline[0].kind, "notify");
+  assert.equal(restoreFocusBinding(h.sessionManager.getBranch()).binding.active.focus.id, "alpha");
+});
+
+test("a failed compensation reports the persisted binding, not unchanged state", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const h = createHarness(cwd, "compensation", { hasUI: true, registeredFocusTools: true, activeTools: ["focus_project_select"] });
+  await start(h);
+  await use(h, "alpha");
+  h.failCompensation = true;
+  h.throwBindingAfterAppend = true;
+  const result = await h.tools.get("focus_project_select").execute("call", { focusId: "beta", reason: "move" }, null, null, h.ctx);
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /binding may have changed|binding is beta/i);
+  assert.equal(restoreFocusBinding(h.sessionManager.getBranch()).binding.active.focus.id, "beta");
+});
+
+test("promotion announces before catalog publication, reuses equivalent records and retains private binding on append failure", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const h = createHarness(cwd, "promote", { hasUI: true, registeredFocusTools: true, activeTools: ["focus_session_create", "focus_session_promote"] });
+  await start(h);
+  const created = await h.tools.get("focus_session_create").execute("call", { name: "Investigation", scope: "keep", notes: ["fact"], reason: "investigate" }, null, null, h.ctx);
+  assert.equal(created.isError, undefined);
+  const id = restoreFocusBinding(h.sessionManager.getBranch()).binding.active.focus.id;
+  assert.equal(loadFocusCatalog(cwd).foci.some((focus) => focus.id === id), false);
+  assert.doesNotMatch(contextText(h), /session-investigation\/kb|session-investigation\/state/);
+  assert.match(contextText(h), /Session-only/);
+  h.throwBindingAppend = true;
+  const failed = await h.tools.get("focus_session_promote").execute("call", { sessionFocusId: id, reason: "reusable" }, null, null, h.ctx);
+  assert.equal(failed.isError, true);
+  assert.equal(restoreFocusBinding(h.sessionManager.getBranch()).binding.active.focus.id, id);
+  assert.equal(loadFocusCatalog(cwd).foci.filter((focus) => focus.name === "Investigation").length, 1);
+  h.throwBindingAppend = false;
+  const success = await h.tools.get("focus_session_promote").execute("call", { sessionFocusId: id, reason: "retry publication" }, null, null, h.ctx);
+  assert.equal(success.isError, undefined);
+  assert.equal(loadFocusCatalog(cwd).foci.filter((focus) => focus.name === "Investigation").length, 1);
+  assert.equal(restoreFocusBinding(h.sessionManager.getBranch()).binding.active.focus.session, undefined);
+});
+
+test("human deletion retains unrelated private session records", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const h = createHarness(cwd, "delete", { hasUI: true, registeredFocusTools: true,
+    activeTools: ["focus_session_create", "focus_project_select", "focus_session_select"],
+    select: (title, choices) => title === "Delete focus" ? choices[0] : title.startsWith("Delete") ? choices.at(-1) : choices[0] });
+  await start(h);
+  await h.tools.get("focus_session_create").execute("call", { name: "Private", reason: "investigate" }, null, null, h.ctx);
+  const privateId = restoreFocusBinding(h.sessionManager.getBranch()).binding.active.focus.id;
+  await use(h, "alpha");
+  await h.commands.get("focus").handler("delete", h.ctx);
+  assert.equal(restoreFocusBinding(h.sessionManager.getBranch()).binding.sessionFoci[0].id, privateId);
+  const result = await h.tools.get("focus_session_select").execute("call", { sessionFocusId: privateId, reason: "return" }, null, null, h.ctx);
+  assert.equal(result.isError, undefined);
+});
 
 test("child startup binds a catalog focus/subfocus locally before context and guards", async (t) => {
   const { cwd, alpha, alphaChild } = createCatalog();
