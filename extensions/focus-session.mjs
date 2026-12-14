@@ -72,7 +72,8 @@ export function normalizeFocusPathSnapshot(value) {
   if (!isRecord(value)) invalidPath();
   const focus = normalizeContainer(value.focus, "focus");
   const subfocus = value.subfocus === null ? null : normalizeContainer(value.subfocus, "subfocus");
-  if (subfocus !== null && (subfocus.parentId !== focus.id || subfocus.id === focus.id)) invalidPath();
+  if (subfocus !== null && (subfocus.parentId !== focus.id ||
+    (subfocus.session && subfocus.id === focus.id))) invalidPath();
 
   const snapshot = { focus, subfocus };
   if (Buffer.byteLength(stringify(snapshot), "utf8") > MAX_PATH_YAML_BYTES) {
