@@ -567,13 +567,20 @@ export default function focusExtension(pi: ExtensionAPI): void {
       } else if (sub === "new") {
         const hint = rest.join(" ");
         await handleNew(ctx, pi, { description: hint }, hint);
-      } else if (sub === "on") {
-        const last = current?.binding.last;
-        if (!last) {
-          ctx.ui.notify("focus: no previous focus; run /focus use", "warning");
-          return;
+      } else if (sub === "on" || sub === "use") {
+        let changed: boolean;
+        if (sub === "on") {
+          const last = current?.binding.last;
+          if (!last) {
+            ctx.ui.notify("focus: no previous focus; run /focus use", "warning");
+            return;
+          }
+          changed = bindPath(ctx, last, false);
+        } else {
+          changed = await handleUse(ctx, rest.join(" "), bindCatalogFocus);
         }
-        bindPath(ctx, last, true);
+        const active = current?.binding.active;
+        if (changed && active) ctx.ui.notify(`focus: ${active.focus.name}`, "info");
       } else if (sub === "expand") {
         await handleExpand(ctx, bindPath);
       } else if (sub === "narrow") {
@@ -599,8 +606,6 @@ export default function focusExtension(pi: ExtensionAPI): void {
         await handleDelete(ctx, current?.binding.active ?? null, appendAndReconcile);
       } else if (sub === "kb") {
         await handleKnowledgeBase(ctx, current?.binding.active ?? null);
-      } else if (sub === "use") {
-        await handleUse(ctx, rest.join(" "), bindCatalogFocus);
       } else if (sub === "help") {
         ctx.ui.notify(focusHelp(), "info");
       } else {
@@ -753,14 +758,14 @@ async function handleNarrow(ctx: CommandContext, bindPath: BindPath): Promise<vo
   }
 }
 
-async function handleUse(ctx: CommandContext, idOrName: string, bindCatalogFocus: BindCatalogFocus): Promise<void> {
+async function handleUse(ctx: CommandContext, idOrName: string, bindCatalogFocus: BindCatalogFocus): Promise<boolean> {
   const query = idOrName.trim().toLowerCase();
   const focus = loadFocusCatalog(ctx.cwd).foci.find((item) => item.id === query || item.name.toLowerCase() === query);
   if (!focus) {
     ctx.ui.notify(`focus: unknown focus ${idOrName || "(empty)"}`, "warning");
-    return;
+    return false;
   }
-  bindCatalogFocus(ctx, focus.id, null, true);
+  return bindCatalogFocus(ctx, focus.id, null, false);
 }
 
 async function handleEdit(ctx: CommandContext, active: FocusPath | null, bindPath: BindPath): Promise<void> {
