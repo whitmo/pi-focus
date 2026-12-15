@@ -54,7 +54,11 @@ Retiring a focus removes its descriptor but preserves its `kb/` and `state/` dat
 
 ## Binding lifecycle
 
-Each running agent owns its active and last focus snapshots. Catalog edits do not change an existing binding: `/focus use` explicitly captures the latest catalog revision, while `/focus on` restores the previously captured revision.
+Each running agent owns its active and last focus snapshots. Editing the
+exact active target refreshes only the calling session's binding. Other
+catalog edits leave its binding unchanged. `/focus use` explicitly
+captures the latest catalog revision, while `/focus on` restores the
+previously captured revision.
 
 - Initial startup, `/new`, and process restart start unbound; no focus dialog opens. Use `/focus` or `/skill:infer-focus` to choose.
 - `/resume` and hot `/reload` restore the latest valid binding on the current session branch.
@@ -77,6 +81,11 @@ Each running agent owns its active and last focus snapshots. Catalog edits do no
   fits the project and conversation, or `/focus on`. It never binds or
   creates a focus; confirm with `/focus use <id>` or `/focus on`. It stops
   when nothing fits.
+- `/focus edit [<focus-id> [<subfocus-id>]]` — edit metadata or activation
+  declarations in an interactive host. `/focus edit` edits the active
+  project focus or subfocus; `/focus edit alpha` edits the `alpha` focus
+  itself; `/focus edit alpha alpha-child` edits its `alpha-child` subfocus.
+  Naming a different target does not switch or refresh the active binding.
 - `/focus rename [new name]` — rename the active focus or subfocus display
   name without changing IDs, paths, KB, or state. With no name, open an
   editor prefilled with the current name; cancel or blank input changes
@@ -86,6 +95,8 @@ Each running agent owns its active and last focus snapshots. Catalog edits do no
   snapshot, or unbind a top-level focus while retaining it for `/focus on`.
   No active focus is harmless. Works headlessly and never deletes data.
   The resulting binding is restored on `/resume`.
+- `/focus on|use|delete|kb|expand|narrow|off|status|help`
+
 - `/focus up` — return to the captured parent in this session without
   deleting the subfocus, its KB, or its state. Works headlessly and
   changes nothing without an active subfocus.

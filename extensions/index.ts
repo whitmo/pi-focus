@@ -8,8 +8,8 @@ type CommandInfo = { name: string; source?: string };
 type AutocompleteItem = { value: string; label: string };
 
 type FocusPath = {
-  focus: { id: string; name: string; createdAt: string; revision: number; activation?: FocusActivation };
-  subfocus: { id: string; name: string; createdAt: string; revision: number; activation?: FocusActivation } | null;
+  focus: { id: string; name: string; createdAt: string; revision: number; activation?: FocusActivation; session?: true };
+  subfocus: { id: string; name: string; createdAt: string; revision: number; activation?: FocusActivation; session?: true } | null;
 };
 
 type SessionRecord = { id: string; kind: "focus" | "subfocus"; projectParent?: FocusPath };
@@ -610,7 +610,7 @@ export default function focusExtension(pi: ExtensionAPI): void {
       } else if (sub === "status") {
         handleStatus(ctx, current?.binding.active ?? null, capabilities());
       } else if (sub === "edit") {
-        await handleEdit(ctx, current?.binding.active ?? null, bindPath);
+        await handleEdit(ctx, current?.binding.active ?? null, rest, bindPath);
       } else if (sub === "delete") {
         await handleDelete(ctx, current?.binding.active ?? null, appendAndReconcile);
       } else if (sub === "kb") {
@@ -777,15 +777,34 @@ async function handleUse(ctx: CommandContext, idOrName: string, bindCatalogFocus
   return bindCatalogFocus(ctx, focus.id, null, false);
 }
 
-async function handleEdit(ctx: CommandContext, active: FocusPath | null, bindPath: BindPath): Promise<void> {
-  if (!active) {
-    ctx.ui.notify("focus: no active focus to edit", "warning");
+async function handleEdit(ctx: CommandContext, active: FocusPath | null, ids: string[], bindPath: BindPath): Promise<void> {
+  if (ids.length > 2) {
+    ctx.ui.notify("focus: use /focus edit [<focus-id> [<subfocus-id>]]", "warning");
+    return;
+  }
+  const [focusId, subfocusId = null] = ids;
+  const activeProject = active && !active.focus.session && !active.subfocus?.session ? active : null;
+  let path: FocusPath;
+  let refresh = false;
+  if (activeProject && (!focusId || (activeProject.focus.id === focusId && (activeProject.subfocus?.id ?? null) === subfocusId))) {
+    path = activeProject;
+    refresh = true;
+  } else if (focusId) {
+    try {
+      path = findFocusPath(loadFocusCatalog(ctx.cwd), focusId, subfocusId);
+    } catch (error) {
+      ctx.ui.notify(`focus: ${(error as Error).message}`, "warning");
+      return;
+    }
+  } else {
+    ctx.ui.notify("focus: no active project focus to edit", "warning");
     return;
   }
   const fields = ["Goals", "Scope", "Constraints", "Planning docs", "Refs", "Tool declarations", "Loadout preset", "Monitor declarations", "Script declarations", "Agent declarations"];
-  const field = await ctx.ui.select("Edit focus", fields);
+  const field = await ctx.ui.select(focusId ? `Edit focus: ${ids.join(" ")}` : "Edit focus", fields);
   if (!field) return;
-  const target = active.subfocus ?? active.focus;
+  const { focus, subfocus } = path;
+  const target = subfocus ?? focus;
   const key = field === "Planning docs" ? "planningDocs" : field === "Refs" ? "refs" : field.toLowerCase();
   const activationKey = ({
     "Tool declarations": "tools",
@@ -805,11 +824,10 @@ async function handleEdit(ctx: CommandContext, active: FocusPath | null, bindPat
     ? { activation: { [activationKey]: activationKey === "loadoutPreset" ? value : value.split(/[\n,]/) } }
     : { [key]: value };
   try {
-    const result = updateFocusCatalog(ctx.cwd, (catalog) => active.subfocus
-      ? updateSubfocus(catalog, active.focus.id, active.subfocus.id, expected(active.subfocus), input)
-      : updateFocus(catalog, active.focus.id, expected(active.focus), input));
-    bindPath(ctx, findFocusPath(result.catalog, active.focus.id, active.subfocus?.id ?? null), false);
-    updateFocusStatus(ctx, activePath(ctx));
+    const result = updateFocusCatalog(ctx.cwd, (catalog) => subfocus
+      ? updateSubfocus(catalog, focus.id, subfocus.id, expected(target), input)
+      : updateFocus(catalog, focus.id, expected(target), input));
+    if (refresh) bindPath(ctx, findFocusPath(result.catalog, focus.id, subfocus?.id ?? null), false);
     ctx.ui.notify(`focus: updated ${field.toLowerCase()}`, "info");
   } catch (error) {
     ctx.ui.notify(`focus: ${(error as Error).message}`, "warning");
@@ -977,7 +995,7 @@ function focusHelp(): string {
     "  /focus <query>    choose a matching focus or create a new focus",
     "  /focus new [hint] start a conversation to create a focus and starter wiki",
     "  /focus on         return the agent to captured last focus",
-    "  /focus edit       edit active context or tool declarations",
+    "  /focus edit [<focus-id> [<subfocus-id>]] edit catalog context or activation; refresh only the exact active target",
     "  /focus rename [new name] rename active focus/subfocus only; prompts with current name if omitted",
     "  /focus drop       return to captured parent or unbind; keep all data and last focus for /focus on",
     "  /focus up         return to the captured parent; keep all data; no change without an active subfocus",
