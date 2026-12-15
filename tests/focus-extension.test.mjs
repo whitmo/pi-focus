@@ -786,6 +786,144 @@ test("headless rename without a name warns and unbound rename leaves state untou
   assert.deepEqual(focusFiles(cwd), files);
 });
 
+test("up restores the captured parent and preserves child data", async (t) => {
+  const { cwd, alpha, alphaChild } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  seedFocusData(cwd);
+  updateFocusCatalog(cwd, (catalog) => updateSubfocus(catalog, "alpha", "alpha-child", {
+    createdAt: alphaChild.subfocus.createdAt, revision: alphaChild.subfocus.revision,
+  }, { activation: { tools: [] } }, NOW));
+  const h = createHarness(cwd, "up-child", { isIdle: false });
+  const peer = createHarness(cwd, "up-peer");
+  for (const session of [h, peer]) {
+    await start(session);
+    assert.deepEqual(bindChild(session, { focusId: "alpha", subfocusId: "alpha-child" }), { ok: true });
+  }
+  const original = restoreFocusBinding(h.sessionManager.getBranch()).binding.active;
+  const edited = updateFocusCatalog(cwd, (catalog) => updateFocus(catalog, "alpha", {
+    createdAt: alpha.focus.createdAt, revision: alpha.focus.revision,
+  }, { goals: "New parent goal", activation: { tools: ["bash"] } }, NOW));
+  updateFocusCatalog(cwd, (catalog) => retireFocus(catalog, "alpha", {
+    createdAt: edited.focus.createdAt, revision: edited.focus.revision,
+  }));
+  const peerBefore = structuredClone(peer.sessionManager.getBranch());
+  const files = focusFiles(cwd);
+  const toolCall = (toolName) => h.events.get("tool_call")({ toolName }, h.ctx);
+  assert.equal(toolCall("read")?.block, true);
+  h.notices.length = 0;
+  h.uiChanges.length = 0;
+
+  await h.commands.get("focus").handler("up", h.ctx);
+
+  const saved = restoreFocusBinding(h.sessionManager.getBranch()).binding;
+  assert.deepEqual(saved.active, { focus: original.focus, subfocus: null });
+  assert.deepEqual(saved.last, saved.active);
+  assert.deepEqual(focusFiles(cwd), files);
+  assert.deepEqual(peer.sessionManager.getBranch(), peerBefore);
+  assert.match(contextText(peer), /Subfocus: Alpha child/);
+  assert.equal(h.waitForIdleCalls, 1);
+  assert.ok(h.uiChanges.some(({ key, value }) => key === "focus" && value === "focus:Alpha"));
+  assert.ok(h.uiChanges.some(({ key, value }) => key === "title" && value === "pi — Alpha"));
+  assert.match(contextText(h), /Alpha goal/);
+  assert.doesNotMatch(contextText(h), /Subfocus:|New parent goal/);
+  assert.equal(toolCall("read"), undefined);
+  assert.equal(toolCall("bash")?.block, true);
+  h.activeTools = ["bash", "write"];
+  assert.match(toolCall("read")?.reason ?? "", /not active/);
+  assert.equal(h.setActiveToolsCalls, 0);
+  assert.deepEqual(h.userMessages, []);
+  assert.deepEqual(h.notices, [{ message: "focus: returned to Alpha (alpha)", level: "info" }]);
+  const resumed = createHarness(cwd, "up-child", { branch: h.sessionManager.getBranch() });
+  await start(resumed, "resume");
+  assert.match(contextText(resumed), /Alpha goal/);
+  assert.doesNotMatch(contextText(resumed), /Subfocus:|New parent goal/);
+});
+
+test("up without an active subfocus is a no-op", async (t) => {
+  const { cwd } = createCatalog();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  for (const state of ["fresh", "parent", "off-after-child"]) {
+    await t.test(state, async () => {
+      const h = createHarness(cwd, state);
+      await start(h);
+      const run = (args) => h.commands.get("focus").handler(args, h.ctx);
+      if (state === "parent") await use(h, "alpha");
+      if (state === "off-after-child") {
+        assert.deepEqual(bindChild(h, { focusId: "alpha", subfocusId: "alpha-child" }), { ok: true });
+        await run("off");
+        assert.equal(restoreFocusBinding(h.sessionManager.getBranch()).binding.last.subfocus.id, "alpha-child");
+      }
+      const branch = structuredClone(h.sessionManager.getBranch());
+      const files = focusFiles(cwd);
+      h.notices.length = 0;
+      h.uiChanges.length = 0;
+
+      await run("up");
+
+      assert.deepEqual(h.sessionManager.getBranch(), branch);
+      assert.deepEqual(focusFiles(cwd), files);
+      assert.deepEqual(h.uiChanges, []);
+      assert.deepEqual(h.notices, [{ message: "focus: no active subfocus", level: "info" }]);
+    });
+  }
+});
+
+for (const scope of ["project", "exact"]) {
+  test(`up preserves a session-only subfocus under the ${scope} lock`, async (t) => {
+    const { cwd } = createCatalog();
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    const h = createHarness(cwd, `up-lock-${scope}`, {
+      hasUI: true, registeredFocusTools: true, activeTools: ["read", "focus_session_create", "focus_session_select"],
+    });
+    await start(h);
+    await use(h, "alpha");
+    const run = (args) => h.commands.get("focus").handler(args, h.ctx);
+    const binding = () => restoreFocusBinding(h.sessionManager.getBranch()).binding;
+    if (scope === "project") await run("lock project");
+    const created = await h.tools.get("focus_session_create").execute("call", {
+      name: "Slice", parentFocusId: "alpha", reason: "narrow the work",
+    }, null, null, h.ctx);
+    assert.equal(created.isError, undefined);
+    if (scope === "exact") await run("lock exact");
+    const before = binding();
+    assert.equal(before.hardLock?.kind, scope);
+
+    await run("up");
+
+    const saved = binding();
+    assert.deepEqual(saved.active, { focus: before.active.focus, subfocus: null });
+    assert.deepEqual(saved.sessionFoci, before.sessionFoci);
+    assert.deepEqual(saved.hardLock, scope === "project" ? before.hardLock : null);
+    const selected = await h.tools.get("focus_session_select").execute("call", {
+      sessionFocusId: before.active.subfocus.id, reason: "return to the slice",
+    }, null, null, h.ctx);
+    assert.equal(selected.isError, undefined);
+    assert.deepEqual(binding().active.subfocus, before.active.subfocus);
+  });
+}
+
+for (const afterAppend of [false, true]) {
+  test(`up reports a failure ${afterAppend ? "after" : "before"} append without claiming success`, async (t) => {
+    const { cwd } = createCatalog();
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    const h = createHarness(cwd, "up-failed");
+    await start(h);
+    assert.deepEqual(bindChild(h, { focusId: "alpha", subfocusId: "alpha-child" }), { ok: true });
+    const original = restoreFocusBinding(h.sessionManager.getBranch()).binding.active;
+    if (afterAppend) h.throwAfterAppend = true;
+    else h.throwBeforeAppend = true;
+    h.notices.length = 0;
+
+    await h.commands.get("focus").handler("up", h.ctx);
+
+    assert.match(h.notices.at(-1)?.message ?? "", /persistence failed/i);
+    assert.equal(h.notices.some(({ level }) => level === "info"), false);
+    const saved = restoreFocusBinding(h.sessionManager.getBranch()).binding;
+    assert.deepEqual(saved.active, afterAppend ? { focus: original.focus, subfocus: null } : original);
+    assert.equal(/Subfocus:/.test(contextText(h)), !afterAppend);
+  });
+}
+
 test("drop returns a subfocus to its captured parent even after the catalog parent is edited and retired", async (t) => {
   const { cwd, alpha } = createCatalog();
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
