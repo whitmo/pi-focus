@@ -144,7 +144,7 @@ const CHILD_FOCUS_BIND_CHANNEL = "pi-focus:bind-child";
 const SKILL_PARENT = fileURLToPath(new URL("../skills", import.meta.url));
 const FOCUS_ANNOUNCEMENT_TYPE = "pi-focus:announcement";
 const AGENT_FOCUS_TOOLS = ["focus_session_create", "focus_session_select", "focus_project_select", "focus_session_promote"];
-const SUBCOMMANDS = ["new", "edit", "delete", "rename", "drop", "kb", "on", "expand", "narrow", "off", "status", "use", "help", "lock", "unlock"];
+const SUBCOMMANDS = ["new", "edit", "delete", "rename", "drop", "up", "kb", "on", "expand", "narrow", "off", "status", "use", "help", "lock", "unlock"];
 
 export default function focusExtension(pi: ExtensionAPI): void {
   let current: { entryId: string; binding: FocusBindingV1 } | null = null;
@@ -521,7 +521,7 @@ export default function focusExtension(pi: ExtensionAPI): void {
   });
 
   pi.registerCommand("focus", {
-    description: "Set and steer current work focus — use new | edit | delete | rename | drop | kb | on | expand | narrow | off | status",
+    description: "Set and steer current work focus — use new | edit | delete | rename | drop | up | kb | on | expand | narrow | off | status",
     getArgumentCompletions(prefix: string): AutocompleteItem[] | null {
       const query = prefix.trimStart();
       if (query.startsWith("use ")) {
@@ -545,7 +545,7 @@ export default function focusExtension(pi: ExtensionAPI): void {
       if (!["status", "help"].includes(sub) && ctx.isIdle && !ctx.isIdle()) {
         await ctx.waitForIdle?.();
       }
-      const requiresUI = !["off", "drop", "rename", "status", "use", "on", "help", "new", "lock", "unlock"].includes(sub);
+      const requiresUI = !["off", "drop", "up", "rename", "status", "use", "on", "help", "new", "lock", "unlock"].includes(sub);
       if (!ctx.hasUI && requiresUI) {
         ctx.ui.notify("focus: interactive focus management is unavailable in this host", "warning");
         return;
@@ -567,13 +567,20 @@ export default function focusExtension(pi: ExtensionAPI): void {
       } else if (sub === "new") {
         const hint = rest.join(" ");
         await handleNew(ctx, pi, { description: hint }, hint);
-      } else if (sub === "on") {
-        const last = current?.binding.last;
-        if (!last) {
-          ctx.ui.notify("focus: no previous focus; run /focus use", "warning");
-          return;
+      } else if (sub === "on" || sub === "use") {
+        let changed: boolean;
+        if (sub === "on") {
+          const last = current?.binding.last;
+          if (!last) {
+            ctx.ui.notify("focus: no previous focus; run /focus use", "warning");
+            return;
+          }
+          changed = bindPath(ctx, last, false);
+        } else {
+          changed = await handleUse(ctx, rest.join(" "), bindCatalogFocus);
         }
-        bindPath(ctx, last, true);
+        const active = current?.binding.active;
+        if (changed && active) ctx.ui.notify(`focus: ${active.focus.name}`, "info");
       } else if (sub === "expand") {
         await handleExpand(ctx, bindPath);
       } else if (sub === "narrow") {
@@ -588,6 +595,15 @@ export default function focusExtension(pi: ExtensionAPI): void {
         if (appendLocal(ctx, parent, parent ?? active).ok) {
           ctx.ui.notify(parent ? `focus: dropped subfocus; ${parent.focus.name} (${parent.focus.id})` : "focus: dropped focus; /focus on to return", "info");
         }
+      } else if (sub === "up") {
+        const active = current?.binding.active;
+        if (!active?.subfocus) {
+          ctx.ui.notify("focus: no active subfocus", "info");
+          return;
+        }
+        if (appendLocal(ctx, { ...active, subfocus: null }).ok) {
+          ctx.ui.notify(`focus: returned to ${active.focus.name} (${active.focus.id})`, "info");
+        }
       } else if (sub === "off") {
         appendLocal(ctx, null, current?.binding.last ?? current?.binding.active ?? null);
         ctx.ui.notify("focus: off", "info");
@@ -599,8 +615,6 @@ export default function focusExtension(pi: ExtensionAPI): void {
         await handleDelete(ctx, current?.binding.active ?? null, appendAndReconcile);
       } else if (sub === "kb") {
         await handleKnowledgeBase(ctx, current?.binding.active ?? null);
-      } else if (sub === "use") {
-        await handleUse(ctx, rest.join(" "), bindCatalogFocus);
       } else if (sub === "help") {
         ctx.ui.notify(focusHelp(), "info");
       } else {
@@ -753,14 +767,14 @@ async function handleNarrow(ctx: CommandContext, bindPath: BindPath): Promise<vo
   }
 }
 
-async function handleUse(ctx: CommandContext, idOrName: string, bindCatalogFocus: BindCatalogFocus): Promise<void> {
+async function handleUse(ctx: CommandContext, idOrName: string, bindCatalogFocus: BindCatalogFocus): Promise<boolean> {
   const query = idOrName.trim().toLowerCase();
   const focus = loadFocusCatalog(ctx.cwd).foci.find((item) => item.id === query || item.name.toLowerCase() === query);
   if (!focus) {
     ctx.ui.notify(`focus: unknown focus ${idOrName || "(empty)"}`, "warning");
-    return;
+    return false;
   }
-  bindCatalogFocus(ctx, focus.id, null, true);
+  return bindCatalogFocus(ctx, focus.id, null, false);
 }
 
 async function handleEdit(ctx: CommandContext, active: FocusPath | null, ids: string[], bindPath: BindPath): Promise<void> {
@@ -984,6 +998,7 @@ function focusHelp(): string {
     "  /focus edit [<focus-id> [<subfocus-id>]] edit catalog context or activation; refresh only the exact active target",
     "  /focus rename [new name] rename active focus/subfocus only; prompts with current name if omitted",
     "  /focus drop       return to captured parent or unbind; keep all data and last focus for /focus on",
+    "  /focus up         return to the captured parent; keep all data; no change without an active subfocus",
     "  /focus delete     delete a focus after confirmation",
     "  /focus kb         manage active focus Markdown knowledge",
     "  /focus expand     append notes/refs/docs to active focus",

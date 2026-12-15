@@ -96,6 +96,11 @@ previously captured revision.
   No active focus is harmless. Works headlessly and never deletes data.
   The resulting binding is restored on `/resume`.
 - `/focus on|use|delete|kb|expand|narrow|off|status|help`
+
+- `/focus up` — return to the captured parent in this session without
+  deleting the subfocus, its KB, or its state. Works headlessly and
+  changes nothing without an active subfocus.
+- `/focus on|use|edit|delete|kb|expand|narrow|off|status|help`
 - `/focus lock project` — human-only: constrain agent changes to this
   project's focus or its session subfoci
 - `/focus lock exact` — human-only: lock the active subfocus exactly
