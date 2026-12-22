@@ -34,7 +34,7 @@
     "@types/node": "^26.6.11",
     "jiti": "^2.7.0",
     "typebox": "1.4.9",
-    "typescript": "7.0.2"
+    "typescript": "7.1.2"
   },
   "pi": {
     "extensions": ["./extensions/index.ts", "./extensions/compact.ts"],
